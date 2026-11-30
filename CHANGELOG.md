@@ -1,3 +1,14 @@
+## [1.60.1](https://github.com/dodi-smart/.github/compare/v1.60.0...v1.60.1) (2026-11-30)
+
+### ⬆️ Dependencies
+
+* **deps:** update dependency anchore/syft to v1.57.2 ([bc6c3c7](https://github.com/dodi-smart/.github/commit/bc6c3c7a8c6c84abf33a7acea573a66adb9cf45a))
+* **deps:** update dependency cyclonedx/cdxgen to v13.8.0 ([ba93e4c](https://github.com/dodi-smart/.github/commit/ba93e4c0d3fa36dcab2a6c071e45f9764ebdb833))
+* **deps:** update dependency google/osv-scanner to v2.7.1 ([5bdd1fd](https://github.com/dodi-smart/.github/commit/5bdd1fd2d3e474ca19e5c0e38d7d0a8da75f39e7))
+* **deps:** update dependency react-doctor to v0.9.23 ([45a5e86](https://github.com/dodi-smart/.github/commit/45a5e8610eb761e5ca58d69cef4fcc0b59005ff3))
+* **deps:** update github actions ([ecabcd4](https://github.com/dodi-smart/.github/commit/ecabcd4098d967b298a78d10dd226f7877adfa11))
+* **deps:** update semantic-release monorepo ([4b66dfa](https://github.com/dodi-smart/.github/commit/4b66dfaa3f61285a277239b7fa3a6eab8bf67937))
+
 ## [1.60.0](https://github.com/dodi-smart/.github/compare/v1.59.0...v1.60.0) (2026-11-30)
 
 ### ✨ Features

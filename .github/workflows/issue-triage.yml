@@ -269,7 +269,17 @@ jobs:
 
             ## Always do
 
-            1. Read the issue and anything it links to.
+            1. Read the issue and anything it links to. Then read what is
+               already known, before you decide anything:
+               - the product context pack in `docs/context/` of this repo, if
+                 it exists. `known-gaps.md` holds open questions and dated
+                 answers from the customer, `contacts-and-ownership.md` says
+                 who answers what, `design.md` holds design links and board ids.
+               - every comment on this issue.
+               - closed issues in this repo on the same subject:
+                 gh issue list -R ${{ github.repository }} --state closed --search "<key terms>" --limit 10
+               A question one of these already answers is not a question. Use
+               the answer, and cite where it came from and its date.
             2. Explore the code enough to know where the work lands. Map changed or
                relevant files to areas using the paths above. Follow the
                disambiguation rules literally. They exist because the obvious
@@ -357,6 +367,21 @@ jobs:
             be empty, and never leave a heading with nothing under it. The
             customer group must be phrased so it can be pasted into an email
             verbatim: no internal jargon, no ticket numbers, no code paths.
+
+            Ask only what step 1 did not answer. Asking a customer something
+            they already answered costs more than the question is worth.
+
+            Every question ends with who answers it and a default, in this
+            shape:
+              1. <question> **Answers:** <who>. **Default if no answer by <date>:** <what gets built>.
+            Who is a role: the customer, the reporter, the product lead or the
+            designer, or the person `docs/context/contacts-and-ownership.md`
+            names for it. The default is the choice a developer makes if
+            nobody answers, so silence never blocks the work. The date is
+            five working days from today unless the issue names a deadline.
+            In the draft message below, leave the owner lines out; they are
+            for the team. Do say, in plain words, what will happen if there
+            is no answer by the date, because that often settles it.
 
             Then draft the message that gets the answers, under
               ### Draft message

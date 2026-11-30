@@ -2254,6 +2254,14 @@ job is not called `checks`.
 Blank issues stay enabled. The `gh` CLI and agents create bare issues, and
 forcing them through a form would break every scripted path.
 
+## Pull request template
+
+`.github/pull_request_template.md` is the org default for every repo without a
+template of its own. It asks for what changed, the linked issue, how it was
+checked, and, for any change a user can see, a screenshot or the concept board
+id. A reviewer cannot judge a screen from a diff. A repo with its own template
+keeps it, and should carry the same screenshot section.
+
 ## Why `.github/.github/`
 
 Not a typo, and not removable. A `uses:` value is `{owner}/{repo}/{path}@{ref}`.

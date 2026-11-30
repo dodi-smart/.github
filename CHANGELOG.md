@@ -1,3 +1,9 @@
+## [1.59.0](https://github.com/dodi-smart/.github/compare/v1.58.1...v1.59.0) (2026-11-30)
+
+### ✨ Features
+
+* **issue-triage:** read the context pack first and give every question an owner and a default ([b85f4a3](https://github.com/dodi-smart/.github/commit/b85f4a3ca516bcf74fc6dc1da5c997db8cf09cb9))
+
 ## [1.58.1](https://github.com/dodi-smart/.github/compare/v1.58.0...v1.58.1) (2026-11-30)
 
 ### 🐛 Bug Fixes

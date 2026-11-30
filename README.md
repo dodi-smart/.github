@@ -66,6 +66,7 @@ caller keeps working.
 | `deps-verify.yml` | Renovate/Dependabot PRs | Reads the PR checks result, reads upstream changelogs, fixes code the update broke, posts a one-comment verdict. Never merges. |
 | `deps-automerge.yml` | verdict labels, `review / verdict`, `renovate/stability-days`, PR Checks done | Merges a dependency bot's minor, patch or lock file PR once it is `deps:verified`, or `deps:fixed` and approved, and the required check is green, and only into the default branch. Three more policies, steps of the same one job, merge the clean back-merge PR a hotfix release opens on `chore/backmerge-*`, an approved security patch on the hotfix lane, and the org App's pure, approved standards sync. No agent decides a merge |
 | `change-merge.yml` | `change / recomputed`, `change / judge-skipped`, `judge / verdict`, PR Checks done | Merges the org App's `change-request/*` PR once the change was recomputed and judged (or the owner skipped the judge) and the required check is green. `CHANGE_REQUESTS_FROZEN` stops it. No agent decides a merge |
+| `mirror-merge.yml` | `mirror / recomputed`, PR Checks done | Merges the org App's `chore/mirror-sync` PR once the caller's sync recomputed it and found nothing that widens access, and the required check is green. `MIRROR_SYNC_FROZEN` stops it. No agent decides a merge |
 | `pr-review.yml` | `ready_for_review`, `agent:review` | Second-opinion review, deeper on sensitive paths. Publishes the `review / verdict` status and a `review-verdict.json` artifact |
 | `issue-triage.yml` | issue opened or reopened, `agent:triage`, `@claude triage`, manual dispatch with `issue-number`, a plain comment on an issue in `Needs info` | Classifies, sets fields, then plans or asks blocking questions with a draft message for a person to send. The answer, commented on the issue, runs it again. On an Epic or an Initiative the plan proposes child issues in a ```` ```children ```` block |
 | `issue-decompose.yml` | `agent:decompose`, applied by a person | Creates the children triage proposed on an Epic or an Initiative as sub-issues, with a script, not an agent. Nothing is created when one entry is bad. The rules are in `actions/decompose/decompose.sh` |
@@ -414,7 +415,7 @@ Renovate marker, and a bump releases as `chore(deps)`.
 | `actions/release-request` | Removes a request label from a `release` job that runs on every labelled event, if this workflow owns the request (a person's `agent:review` on a dependency bot's PR is deps-verify's, every other one pr-review's). A 404 is silent; any other failure warns. Never fails the step |
 | `actions/request-review` | Applies `agent:review` with the App token when the head commit has no `review / verdict` from the org App yet |
 | `actions/clear-request-label` | Removes an `agent:*` request label from one or more issues or PRs. A label already gone is silent; any other failure is a `::warning` that the request stays on. Never fails the step. The one way a workflow clears its request label |
-| `actions/merge-gate` | The one unattended merge: resolves the PR, runs `agent-gate`, decides by policy (`deps`, `factory`, `backmerge`, `hotfix`, `standards-sync` or `change-request`) from labels, the required check, `review / verdict` (only the org App's counts), Renovate's release-age status, mergeability, the base branch, commit authors, for a back-merge the head commit's parents, for a security patch `target-guard`'s verdict, for a standards sync `standards / verify` and `standards / render`, and for a change request `change / recomputed`, `judge / verdict` and `change / judge-skipped`, and merges with the App token (a dependency PR by rebase, an agent PR, a security patch, a standards sync and a change request by squash, a back-merge by merge commit). A conflicted Renovate PR gets its rebase box ticked instead; a conflicted agent PR waits for the fix loop. For `hotfix` it takes target-guard's verdict from `guard.sh verdict`, which prints it without failing. When the policy needs a review the head does not have, it applies `agent:review` through `request-review` |
+| `actions/merge-gate` | The one unattended merge: resolves the PR, runs `agent-gate`, decides by policy (`deps`, `factory`, `backmerge`, `hotfix`, `standards-sync`, `change-request` or `mirror-sync`) from labels, the required check, `review / verdict` (only the org App's counts), Renovate's release-age status, mergeability, the base branch, commit authors, for a back-merge the head commit's parents, for a security patch `target-guard`'s verdict, for a standards sync `standards / verify` and `standards / render`, for a change request `change / recomputed`, `judge / verdict` and `change / judge-skipped`, and for a mirror sync `mirror / recomputed`, and merges with the App token (a dependency PR by rebase, an agent PR, a security patch, a standards sync, a change request and a mirror sync by squash, a back-merge by merge commit). A conflicted Renovate PR gets its rebase box ticked instead; a conflicted agent PR waits for the fix loop. For `hotfix` it takes target-guard's verdict from `guard.sh verdict`, which prints it without failing. When the policy needs a review the head does not have, it applies `agent:review` through `request-review` |
 | `actions/push-round` | Checks an agent's commits on a PR branch, regenerates lockfiles, and pushes them as one trailered commit with the App token, or refuses with a reason; its merge mode pushes the update job's merge of the base. Every round, round 0 included, passes `guard.sh`, which refuses a deleted, skipped or loosened test, a deleted snapshot, and any edit to a workflow, the merge gate or lint, test or CI config |
 | `actions/app-token` | Mints the org App token for this repo, optionally narrowed; empty when no App is configured. Also outputs the App's `app-slug` and its `login` (`<slug>[bot]`), the creator of the statuses it posts |
 | `actions/factory` | The deterministic half of `issue-implement.yml` and `pr-iterate.yml`: the autonomy tier from `Agent mode`, `Risk` and `Effort`, the branch name, round 0's push, the holdout pattern fix rounds give `push-round` (one list per issue, `.factory/holdout.d/<issue>`), the fix loop's next step, and the dispatcher's pick (`next`) |
@@ -2293,6 +2294,53 @@ validates the Renovate preset, and runs `hk check --all`. That runs shellcheck,
 jactionlint (workflow correctness and security, config in
 `.github/jactionlint.yaml`), typos and the whitespace and merge-marker checks
 defined in `hk.pkl`.
+
+### Mirror-sync merge
+
+`mirror-merge.yml` merges the org App's mirror-sync PR. A mirror sync copies
+files the calling repository mirrors from other repositories and regenerates
+what depends on them. The caller's sync workflow runs on a schedule from its
+default branch, rebuilds `chore/mirror-sync` from the base as the org App, and
+posts `mirror / recomputed`: `success` when its own tools produced the PR's tree
+and nothing in it widens who may read what, `failure` when a person must look.
+That workflow never merges. This one decides through `actions/merge-gate`,
+policy `mirror-sync`, and merges when all of these hold:
+
+| Rule | Refused when |
+|---|---|
+| not frozen | the repository variable `MIRROR_SYNC_FROZEN` is `true` |
+| the head | is not `chore/mirror-sync` |
+| the base | is not the default branch, or either is unreadable |
+| the author | the PR or any commit is not the org App's, or the App's login is unreadable |
+| no conflict | `mergeable_state` is `dirty` (the next sync rebuilds the branch) |
+| the required check | is not `success` on the head |
+| `mirror / recomputed` | is not `success` from the org App |
+
+No `review / verdict` is asked for: the recomputation stands in. The merge is a
+squash under the PR's title with the commits' trailers, pinned to the head it
+read. The caller passes only the two org App secrets:
+
+```yaml
+name: Mirror Merge
+on:
+  status:
+  workflow_run:
+    workflows: [PR Checks]
+    types: [completed]
+    branches: [chore/mirror-sync]
+permissions: {}
+jobs:
+  merge:
+    uses: dodi-smart/.github/.github/workflows/mirror-merge.yml@v1
+    secrets:
+      GH_APP_CLIENT_ID: ${{ secrets.GH_APP_CLIENT_ID }}
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+```
 
 ### Git hooks
 

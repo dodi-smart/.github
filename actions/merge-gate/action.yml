@@ -7,7 +7,7 @@ description: Decide from labels, the required check, the review status and commi
 
 inputs:
   policy:
-    description: 'Which rule set decides: `deps` (a dependency bot''s minor, patch or lockfile update into the default branch), `factory` (an agent PR whose issue is on the merge tier), `backmerge` (the clean back-merge PR a hotfix release opens, merged with a merge commit), `hotfix` (an approved security patch on the hotfix lane into the release branch, squashed), `standards-sync` (the org App''s pure, approved standards sync, squashed) or `change-request` (the org App''s recomputed, judged product change from the calling repository''s change-requests workflow, squashed with its trailers). Add a policy in gate.sh, never a second gate.'
+    description: 'Which rule set decides: `deps` (a dependency bot''s minor, patch or lockfile update into the default branch), `factory` (an agent PR whose issue is on the merge tier), `backmerge` (the clean back-merge PR a hotfix release opens, merged with a merge commit), `hotfix` (an approved security patch on the hotfix lane into the release branch, squashed), `standards-sync` (the org App''s pure, approved standards sync, squashed) or `change-request` (the org App''s recomputed, judged product change from the calling repository''s change-requests workflow, squashed with its trailers) or `mirror-sync` (the org App''s recomputed mirror sync from the calling repository, squashed with its trailers). Add a policy in gate.sh, never a second gate.'
     required: true
   number:
     description: 'PR number. Empty resolves it from a pull_request, workflow_run or status event.'
@@ -138,7 +138,7 @@ runs:
           exit 0
         fi
         case "$POLICY" in
-          factory|change-request)
+          factory|change-request|mirror-sync)
             body=$(GH_TOKEN="$APP_TOKEN" gh api --paginate "/repos/$REPO/pulls/$PR/commits?per_page=100" --jq '.[].commit.message | @base64' \
                      | "$ACTION_PATH/gate.sh" squash-body)
             how=(--squash --subject "$TITLE (#$PR)" --body "$body") ;;

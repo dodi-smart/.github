@@ -288,6 +288,40 @@ says "change, a commit by someone else" "a commit is by an author this policy do
 wants "a change PR never asks for a review"         false "${CR[@]}" "STATUSES=$(sts "$RC")"
 check "change: a conflict is never a rebase request" grep -qx 'rebase=false' <<<"$(gd "${CR[@]}" MERGEABLE=dirty)"
 
+# mirror-sync: the org App's mirror sync from the calling repository. Its one
+# status, `mirror / recomputed`, counts only when the org App posted it.
+MR=$(st 'mirror / recomputed' success 'app[bot]' 1)
+MS=(POLICY=mirror-sync 'LABELS=[]' HEAD_REF=chore/mirror-sync AUTHOR='app[bot]' APP_BOT='app[bot]' "STATUSES=$(sts "$MR")")
+decide "mirror: the base unreadable"                              false "${MS[@]}" BASE_REF=
+decide "mirror: the default branch unreadable"                    false "${MS[@]}" DEFAULT_BRANCH=
+decide "mirror: into a branch that is not the default"            false "${MS[@]}" BASE_REF=main
+decide "mirror: another head branch"                              false "${MS[@]}" HEAD_REF=chore/mirror-sync-2
+decide "mirror: the standards sync branch"                        false "${MS[@]}" HEAD_REF=chore/standards-sync
+decide "mirror: the head ref unreadable"                          false "${MS[@]}" HEAD_REF=
+decide "mirror: not the App's PR"                                 false "${MS[@]}" AUTHOR=someone
+decide "mirror: the App's login unreadable"                       false "${MS[@]}" APP_BOT=
+decide "mirror: a commit by someone else"                         false "${MS[@]}" FOREIGN=someone
+decide "mirror: a conflict"                                       false "${MS[@]}" MERGEABLE=dirty
+decide "mirror: the required check failed"                        false "${MS[@]}" CHECK=failure
+decide "mirror: the required check has not reported"              false "${MS[@]}" CHECK=
+decide "mirror: no mirror / recomputed"                           false "${MS[@]}" 'STATUSES=[]'
+decide "mirror: recomputed failed (a widened label)"              false "${MS[@]}" "STATUSES=$(sts "$(st 'mirror / recomputed' failure 'app[bot]' 1)")"
+decide "mirror: recomputed pending"                               false "${MS[@]}" "STATUSES=$(sts "$(st 'mirror / recomputed' pending 'app[bot]' 1)")"
+decide "mirror: recomputed by another identity"                   false "${MS[@]}" "STATUSES=$(sts "$(st 'mirror / recomputed' success mallory 1)")"
+decide "mirror: the App's newer failure wins"                     false "${MS[@]}" "STATUSES=$(sts "$MR" "$(st 'mirror / recomputed' failure 'app[bot]' 9)")"
+decide "mirror: change / recomputed does not stand in"            false "${MS[@]}" "STATUSES=$(sts "$RC")"
+decide "mirror: frozen (the kill switch)"                         false "${MS[@]}" KILL=false
+decide "mirror: recomputed by the App, green"                     true  "${MS[@]}"
+says "mirror, a wrong head" "the head branch is feat/x, not chore/mirror-sync" "${MS[@]}" HEAD_REF=feat/x
+says "mirror, a conflict" "the sync conflicts with develop: the next sync rebuilds the branch" "${MS[@]}" MERGEABLE=dirty
+says "mirror, held for a person" "mirror / recomputed is failure: the sync waits for a person" \
+  "${MS[@]}" "STATUSES=$(sts "$(st 'mirror / recomputed' failure 'app[bot]' 1)")"
+says "mirror, a forged status" \
+  "mirror / recomputed is missing: the sync waits for a person (not counted: mirror / recomputed by mallory; only app[bot] posts these)" \
+  "${MS[@]}" "STATUSES=$(sts "$(st 'mirror / recomputed' success mallory 1)")"
+wants "a mirror sync never asks for a review"       false "${MS[@]}"
+check "mirror: a conflict is never a rebase request" grep -qx 'rebase=false' <<<"$(gd "${MS[@]}" MERGEABLE=dirty)"
+
 # A status counts only from the identity that posts it.
 APPV=$(st 'review / verdict' success 'app[bot]' 5)
 FORGED=$(st 'review / verdict' success 'mallory' 6)

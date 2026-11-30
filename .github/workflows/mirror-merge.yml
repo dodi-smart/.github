@@ -1,0 +1,74 @@
+# Reusable: merge the org App's mirror-sync PR once its recomputation says it is
+# safe. Deterministic, no agent.
+#
+# A mirror sync copies files the calling repository mirrors from other
+# repositories and regenerates what depends on them. The calling repository's
+# own sync workflow runs on a schedule from its default branch, rebuilds the
+# `chore/mirror-sync` branch from the base as the org App, and posts
+# `mirror / recomputed`: its tools produced the PR's tree, and nothing in it
+# widens who may read what (a mirror that does gets `failure`, and waits for a
+# person). That workflow never merges. This one does, through
+# actions/merge-gate (policy `mirror-sync`); the rules are in
+# actions/merge-gate/gate.sh.
+#
+# Kill switch: the calling repository's variable MIRROR_SYNC_FROZEN set to
+# 'true', the same variable its sync workflow reads, so one switch stops both
+# the next sync and its merge. It stops nothing else.
+#
+# The caller listens for every event that can complete the evidence, and each
+# run decides once and exits:
+#   status                      `mirror / recomputed` turned `success`
+#   workflow_run (PR Checks)    the required check finished
+#
+# Only the two org App secrets, never `inherit`.
+name: Mirror Merge
+
+on:
+  workflow_call:
+    inputs:
+      required-check:
+        type: string
+        default: "checks / PR Checks"   # check run name; the pr-checks summary job as a caller sees it
+    secrets:
+      GH_APP_CLIENT_ID:   { required: false }
+      GH_APP_PRIVATE_KEY: { required: false }
+
+# No concurrency group, as change-merge: each run re-reads the PR and merges
+# pinned to its head, so a second run finds it merged and stops.
+
+permissions: {}
+
+jobs:
+  # A payload-only pre-filter on the branch the policy owns. The gate checks it
+  # all again from the live PR.
+  merge:
+    if: >-
+      vars.MIRROR_SYNC_FROZEN != 'true' && ((github.event_name == 'status' && github.event.state == 'success'
+        && github.event.context == 'mirror / recomputed'
+        && github.event.branches[0].name == 'chore/mirror-sync')
+      || (github.event_name == 'workflow_run'
+        && github.event.workflow_run.event == 'pull_request'
+        && github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.head_repository.full_name == github.repository
+        && github.event.workflow_run.head_branch == 'chore/mirror-sync'))
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    permissions:
+      contents: read        # commits, statuses and the repository
+      pull-requests: read   # the pull request and its commits
+      checks: read          # the required check run
+      statuses: read        # mirror / recomputed
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: '["self-hosted","Linux","light"]'
+
+      - uses: dodi-smart/.github/actions/merge-gate@v1
+        with:
+          policy:         mirror-sync
+          required-check: ${{ inputs.required-check }}
+          # Set the variable to exactly 'true': Actions compares strings
+          # ignoring case but cannot trim.
+          kill-switch:    ${{ vars.MIRROR_SYNC_FROZEN == 'true' && 'false' || '' }}
+          client-id:      ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key:    ${{ secrets.GH_APP_PRIVATE_KEY }}

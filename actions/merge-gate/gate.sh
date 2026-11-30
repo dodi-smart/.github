@@ -60,6 +60,17 @@
 #              `review / verdict`: the judge and the recomputation stand in.
 #              Squashed with the commits' trailers. change-merge.yml turns the
 #              repository's CHANGE_REQUESTS_FROZEN = 'true' into the kill switch.
+#        mirror-sync  the org App's mirror sync: a scheduled workflow in the
+#              calling repository copied files it mirrors from other repositories
+#              and regenerated what depends on them. The head is
+#              `chore/mirror-sync`, the base is the default branch, the PR and
+#              every commit are by the org App, no conflict (the next sync
+#              rebuilds the branch from the base), and `mirror / recomputed` is
+#              `success`: the caller's own tools, run from the default branch,
+#              produced the PR's tree, and nothing in it widens who may read
+#              what. A mirror that does is held there, for a person. No
+#              `review / verdict`: the recomputation stands in. Squashed with the
+#              commits' trailers. Kill switch: the caller's MIRROR_SYNC_FROZEN.
 #   3. the required check is `success` on the head commit
 #   4. every commit on the PR is by an allowed author (not for `backmerge` or
 #      `hotfix`)
@@ -105,8 +116,12 @@ JUDGE_CONTEXT='judge / verdict'
 # owner skipped the judge after it timed out.
 RECOMPUTED_CONTEXT='change / recomputed'
 SKIPPED_CONTEXT='change / judge-skipped'
+# What the calling repository's mirror sync posts on its PR: its tools, run from
+# the default branch, produced the PR's tree and found nothing that needs a person.
+MIRROR_CONTEXT='mirror / recomputed'
+MIRROR_BRANCH='chore/mirror-sync'
 # The contexts that count only when the org App posted them.
-APP_CONTEXTS=("$REVIEW_CONTEXT" "$VERIFY_CONTEXT" "$RENDER_CONTEXT" "$JUDGE_CONTEXT" "$RECOMPUTED_CONTEXT" "$SKIPPED_CONTEXT")
+APP_CONTEXTS=("$REVIEW_CONTEXT" "$VERIFY_CONTEXT" "$RENDER_CONTEXT" "$JUDGE_CONTEXT" "$RECOMPUTED_CONTEXT" "$SKIPPED_CONTEXT" "$MIRROR_CONTEXT")
 SYNC_BRANCH='chore/standards-sync'
 REGENERATED='backmerge:regenerated'
 
@@ -124,7 +139,8 @@ has() { grep -qxF "$1" <<<"$labels"; }
 # ISSUE_TYPE and ISSUE_NO_TOUCH, for hotfix RELEASE_BRANCH, LANE and LANE_REASON (target-guard's
 # verdict and reason), and for standards-sync AUTHOR, APP_BOT (the org App's
 # login), VERIFY and RENDER, and for change-request HEAD_REF, AUTHOR,
-# APP_BOT, RECOMPUTED, JUDGE and SKIPPED. decide runs it and sets review_wanted.
+# APP_BOT, RECOMPUTED, JUDGE and SKIPPED, and for mirror-sync HEAD_REF, AUTHOR,
+# APP_BOT and MIRROR. decide runs it and sets review_wanted.
 rules() {
   labels=$(jq -r '.[]' <<<"$LABELS")
   merge=false rebase=false needs_review=''
@@ -208,6 +224,13 @@ rules() {
       [ "${JUDGE:-}" = success ] || [ "${SKIPPED:-}" = success ] \
         || { reason="waits for $JUDGE_CONTEXT to approve (it is ${JUDGE:-missing}), or $SKIPPED_CONTEXT from the org App"; return; }
       ok="a recomputed change, approved by the judge or with the judge skipped by the owner, and the required check passed" ;;
+    mirror-sync)
+      if [ "${HEAD_REF:-}" != "$MIRROR_BRANCH" ]; then reason="the head branch is ${HEAD_REF:-unreadable}, not $MIRROR_BRANCH"; return; fi
+      base_is "${DEFAULT_BRANCH:-}" 'the default branch' || return 0
+      app_pr || return 0
+      if [ "${MERGEABLE:-}" = dirty ]; then reason="the sync conflicts with $BASE_REF: the next sync rebuilds the branch"; return; fi
+      [ "${MIRROR:-}" = success ] || { reason="$MIRROR_CONTEXT is ${MIRROR:-missing}: the sync waits for a person"; return; }
+      ok="a recomputed mirror sync, and the required check passed" ;;
     *) reason="unknown policy '${POLICY}'"; return ;;
   esac
   if [ "$CHECK" != success ]; then reason="the required check is ${CHECK:-missing}"; return; fi
@@ -223,7 +246,7 @@ rules() {
   merge=true reason="$ok"
 }
 
-# pick: from STATUSES and APP_BOT, sets REVIEW, VERIFY, RENDER, JUDGE, RECOMPUTED and SKIPPED to the state
+# pick: from STATUSES and APP_BOT, sets REVIEW, VERIFY, RENDER, JUDGE, RECOMPUTED, SKIPPED and MIRROR to the state
 # of the newest status the org App posted for each (statuses.sh app, the rule
 # the fix loop and request-review share), AGE to pending when any poster's newest stability-days status is
 # pending and otherwise to the newest one's state, and DISCOUNTED to the App
@@ -234,6 +257,7 @@ pick() {
   app_state() { "$HERE/statuses.sh" app "$1" "${APP_BOT:-}" <<<"$STATUSES"; }
   REVIEW=$(app_state "$REVIEW_CONTEXT") VERIFY=$(app_state "$VERIFY_CONTEXT") RENDER=$(app_state "$RENDER_CONTEXT")
   JUDGE=$(app_state "$JUDGE_CONTEXT") RECOMPUTED=$(app_state "$RECOMPUTED_CONTEXT") SKIPPED=$(app_state "$SKIPPED_CONTEXT")
+  MIRROR=$(app_state "$MIRROR_CONTEXT")
   AGE=$(jq -r --arg c "$AGE_CONTEXT" '[.[] | select(.context == $c)] | (group_by(.creator) | map(max_by(.id).state)) as $newest
                | if any($newest[]; . == "pending") then "pending" else (max_by(.id).state // empty) end' <<<"$STATUSES")
   DISCOUNTED=$(jq -r --arg by "${APP_BOT:-}" --args '[.[] | select((.context | IN($ARGS.positional[])) and ($by == "" or .creator != $by))
@@ -299,8 +323,8 @@ CHECK='' FOREIGN='' TIER='' ISSUE_TYPE='' ISSUE_NO_TOUCH='' MERGEABLE="${MERGEAB
 HEAD_REF="${HEAD_REF:-}" BASE_REF="${BASE_REF:-}" DEFAULT_BRANCH="${DEFAULT_BRANCH:-}"
 PARENTS='' P1_REL='' P2_REL='' LANE='' LANE_REASON='' STATUSES='[]'
 AUTHOR="${AUTHOR:-}" APP_BOT="${APP_BOT:-}"
-# A standards sync and a change request allow the org App alone as a commit author.
-case "$POLICY" in standards-sync|change-request) ALLOWED_AUTHORS="$APP_BOT" ;; esac
+# A standards sync, a change request and a mirror sync allow the org App alone as a commit author.
+case "$POLICY" in standards-sync|change-request|mirror-sync) ALLOWED_AUTHORS="$APP_BOT" ;; esac
 
 # Reads every input the policy can use. The kill switch is the first rule, so
 # with it off nothing is read.
@@ -352,6 +376,7 @@ read_inputs() {
       hotfix) [ "$LANE" = lane ] ;;
       standards-sync) [ "$HEAD_REF" = "$SYNC_BRANCH" ] && app_pr ;;
       change-request) [[ $HEAD_REF == change-request/?* ]] && app_pr ;;
+      mirror-sync) [ "$HEAD_REF" = "$MIRROR_BRANCH" ] && app_pr ;;
       *) has deps:verified || has deps:fixed || [ -n "$TIER" ] ;;
     esac
   }
@@ -377,5 +402,5 @@ decide
   echo "kind=$kind"
   echo "reason=$reason"
 } >> "$GITHUB_OUTPUT"
-echo "#$PR at $SHA: kind=$kind base=${BASE_REF:-unknown}/${DEFAULT_BRANCH:-unknown} parents=${PARENTS:-none}/${P1_REL:-none}/${P2_REL:-none} check=${CHECK:-missing} review=${REVIEW:-missing} age=${AGE:-none} mergeable=${MERGEABLE:-unknown} foreign=${FOREIGN:-none} tier=${TIER:-none} type=${ISSUE_TYPE:-none} judge=${JUDGE:-none} lane=${LANE:-none} verify=${VERIFY:-none} render=${RENDER:-none} recomputed=${RECOMPUTED:-none} skipped=${SKIPPED:-none} discounted=${DISCOUNTED:-none} author=${AUTHOR:-unknown}"
+echo "#$PR at $SHA: kind=$kind base=${BASE_REF:-unknown}/${DEFAULT_BRANCH:-unknown} parents=${PARENTS:-none}/${P1_REL:-none}/${P2_REL:-none} check=${CHECK:-missing} review=${REVIEW:-missing} age=${AGE:-none} mergeable=${MERGEABLE:-unknown} foreign=${FOREIGN:-none} tier=${TIER:-none} type=${ISSUE_TYPE:-none} judge=${JUDGE:-none} lane=${LANE:-none} verify=${VERIFY:-none} render=${RENDER:-none} recomputed=${RECOMPUTED:-none} skipped=${SKIPPED:-none} mirror=${MIRROR:-none} discounted=${DISCOUNTED:-none} author=${AUTHOR:-unknown}"
 echo "merge=$merge: $reason"

@@ -1,3 +1,9 @@
+## [1.58.1](https://github.com/dodi-smart/.github/compare/v1.58.0...v1.58.1) (2026-11-30)
+
+### 🐛 Bug Fixes
+
+* **pr-review:** allow a dependency bot's or the agent's PR when the App requests the review ([#263](https://github.com/dodi-smart/.github/issues/263)) ([6629fdd](https://github.com/dodi-smart/.github/commit/6629fddc0b6fd038ee77753c5c164d0b6f91529d)), references [dodi-smart/biokom-scan-app#118](https://github.com/dodi-smart/biokom-scan-app/issues/118)
+
 ## [1.58.0](https://github.com/dodi-smart/.github/compare/v1.57.0...v1.58.0) (2026-11-26)
 
 ### ✨ Features

@@ -250,6 +250,13 @@ why, not history.
   checks `github.actor`, which on a `workflow_run` is whoever pushed the commit
   the finished run was for. After a fix round that is the App, not a dependency
   bot, so the `actor` step adds it, and only when the head commit is a fix round.
+- **`allowed_bots` also gates a bot PR's author.** When a bot acts on a pull
+  request someone else opened, claude-code-action checks the author as well: a
+  bot author must be in `allowed_bots`, a person must have write access. So the
+  App applying `agent:review` to a Renovate PR fails with "A bot acted on this
+  pull request, but its author does not have write access" unless `renovate`
+  is listed. `pr-review` adds the author only when the gate classed it as a
+  dependency bot or the org's agent; any other bot author is still refused.
 - **The `secrets` context is not available in a step-level `if:`.** Hoist the
   presence check into an env var.
 - **Composite action steps support `if:`**, and reference other actions by

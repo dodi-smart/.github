@@ -109,6 +109,7 @@ jobs:
       level:   ${{ steps.level.outputs.level }}
       elevated: ${{ steps.level.outputs.elevated }}  # true: sensitive paths or a sec: label
       reason:  ${{ steps.level.outputs.reason }}
+      author-bot: ${{ steps.level.outputs.author-bot }}  # a trusted bot author, for allowed-bots
       ci:      ${{ steps.ci.outputs.summary }}
       runner:  ${{ steps.pick.outputs.runner }}
     steps:
@@ -150,6 +151,7 @@ jobs:
           REASON:    ${{ steps.gate.outputs.reason }}
           KIND:      ${{ steps.gate.outputs.author-kind }}
           SENDER:    ${{ github.event.sender.login }}
+          AUTHOR:    ${{ github.event.pull_request.user.login }}
           TRAILERS:  ${{ inputs.scope-trailers }}
           GH_TOKEN:  ${{ github.token }}
           REPO:      ${{ github.repository }}
@@ -163,7 +165,7 @@ jobs:
           ELEVATED:  ${{ inputs.elevated-level }}
         run: |
           set -euo pipefail
-          proceed="$PROCEED"; level="$LEVEL"; reason="$REASON"; mode=full; scope=''; elevated=false
+          proceed="$PROCEED"; level="$LEVEL"; reason="$REASON"; mode=full; scope=''; elevated=false; author_bot=''
 
           # A bot's PR: only on a bot's request, and only its trailered
           # commits when it has any.
@@ -174,7 +176,14 @@ jobs:
                 scope=$(gh api "/repos/$REPO/compare/$BASE...$HEAD?per_page=100" --paginate \
                           | jq -r --arg re "(^|\n)($re): " '.commits[] | select(.commit.message | test($re)) | .sha' | tr '\n' ' ')
                 scope="${scope% }"
-                [ -z "$scope" ] || { mode=scoped; reason="the commits carrying $TRAILERS"; } ;;
+                [ -z "$scope" ] || { mode=scoped; reason="the commits carrying $TRAILERS"; }
+                # claude-code-action refuses a bot acting on a pull request whose
+                # bot author is not in allowed_bots too. Name the author only when
+                # it is a dependency bot or the org's agent; any other bot's PR
+                # still stops the action.
+                case "$KIND" in
+                  dependency|agent) author_bot="$AUTHOR" ;;
+                esac ;;
               *) proceed=false; reason="bot author, and the request did not come from a bot" ;;
             esac
           fi
@@ -206,6 +215,7 @@ jobs:
             echo "level=$level"
             echo "elevated=$elevated"
             echo "reason=$reason"
+            echo "author-bot=$author_bot"
           } >> "$GITHUB_OUTPUT"
           echo "decision: proceed=$proceed mode=$mode level=$level ${reason:+($reason)}"
 
@@ -407,9 +417,11 @@ jobs:
           agent-hooks:             ${{ vars.AGENT_HOOKS }}
           prompt: ${{ needs.gate.outputs.mode == 'scoped' && env.SCOPED_PROMPT || env.FULL_PROMPT }}
           # A bot's PR is labelled by the org App, and claude-code-action
-          # refuses a bot actor it is not told about. The gate has already
-          # decided which bot PRs get here.
-          allowed-bots: ${{ endsWith(github.actor, '[bot]') && github.actor || '' }}
+          # refuses a bot actor it is not told about. When that actor acts on
+          # another bot's PR, the action also refuses unless the author is
+          # listed. The gate has already decided which bot PRs get here, and
+          # names the author only for a dependency bot or the org's agent.
+          allowed-bots: ${{ endsWith(github.actor, '[bot]') && format('{0}{1}', github.actor, needs.gate.outputs.author-bot != '' && format(',{0}', needs.gate.outputs.author-bot) || '') || '' }}
           additional-permissions: |
             actions: read
           plugin-marketplaces: ${{ needs.gate.outputs.mode != 'scoped' && 'https://github.com/anthropics/claude-code.git' || '' }}

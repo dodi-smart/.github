@@ -681,6 +681,14 @@ jobs:
           verify = [s for s in wf('deps-verify.yml')['verify']['steps'] if 'run-agent@' in str(s.get('uses', ''))][0]
           if 'needs.gate.outputs.dependency-bots' not in str(verify['with'].get('allowed-bots', '')):
               bad.append('deps-verify allowed-bots no longer reads the gate output')
+          # claude-code-action refuses the App acting on a dependency bot's PR
+          # unless the author is in allowed_bots too, so the review names it.
+          review = [s for s in wf('pr-review.yml')['review']['steps'] if 'run-agent@' in str(s.get('uses', ''))][0]
+          if 'needs.gate.outputs.author-bot' not in str(review['with'].get('allowed-bots', '')):
+              bad.append('pr-review allowed-bots no longer names the bot author the gate admitted')
+          level = [s for s in wf('pr-review.yml')['gate']['steps'] if s.get('id') == 'level'][0]
+          if 'dependency|agent) author_bot=' not in level['run']:
+              bad.append('pr-review names a bot author without checking author-kind')
           if bad:
               sys.exit('::error::' + '; '.join(bad) + '. Keep the list in actions/agent-gate/gate.sh and read author-kind or dependency-bots.')
           print('dependency bots are listed once, in the gate')

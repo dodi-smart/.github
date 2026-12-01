@@ -1,3 +1,9 @@
+## [1.62.0](https://github.com/dodi-smart/.github/compare/v1.61.0...v1.62.0) (2026-12-01)
+
+### ✨ Features
+
+* **run-agent,pr-review,deps-verify,issue-implement:** give the agent one private output directory instead of per-file write rules ([553a53a](https://github.com/dodi-smart/.github/commit/553a53a93c630a23fc390b53df1b0177843478fb)), closes [#219](https://github.com/dodi-smart/.github/issues/219)
+
 ## [1.61.0](https://github.com/dodi-smart/.github/compare/v1.60.1...v1.61.0) (2026-12-01)
 
 ### ✨ Features

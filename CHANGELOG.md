@@ -1,3 +1,9 @@
+## [1.61.0](https://github.com/dodi-smart/.github/compare/v1.60.1...v1.61.0) (2026-12-01)
+
+### ✨ Features
+
+* **merge-gate:** let mirror-sync callers name a chore/ sync branch and require the review ([6514a69](https://github.com/dodi-smart/.github/commit/6514a69b39a30dfbca53e2337803727451893532))
+
 ## [1.60.1](https://github.com/dodi-smart/.github/compare/v1.60.0...v1.60.1) (2026-11-30)
 
 ### ⬆️ Dependencies

@@ -21,6 +21,12 @@ inputs:
   release-branch:
     description: 'backmerge: the release branch whose commits the back-merge carries; its head must contain the merge commit''s second parent. hotfix: the base a security patch must have.'
     default: 'main'
+  mirror-branch:
+    description: 'mirror-sync: the sync branch the calling repository''s sync rebuilds. Only a `chore/` branch is accepted.'
+    default: 'chore/mirror-sync'
+  mirror-review:
+    description: 'mirror-sync: "true" also requires `review / verdict` to approve the head, and requests the review. For a mirror whose content changes runtime behaviour.'
+    default: 'false'
   authors:
     description: 'Comma-separated logins, besides the dependency bots, that may author commits on a PR this merges (the fix identity)'
     default: 'github-actions[bot]'
@@ -93,6 +99,8 @@ runs:
         BASE_REF:        ${{ steps.pr.outputs.base-ref }}
         DEFAULT_BRANCH:  ${{ steps.pr.outputs.default-branch }}
         RELEASE_BRANCH:  ${{ inputs.release-branch }}
+        MIRROR_BRANCH:   ${{ inputs.mirror-branch }}
+        MIRROR_REVIEW:   ${{ inputs.mirror-review }}
         KILL:            ${{ inputs.kill-switch }}
         REQUIRED_CHECK:  ${{ inputs.required-check }}
         ALLOWED_AUTHORS: ${{ steps.gate.outputs.dependency-bots }},${{ inputs.authors }}

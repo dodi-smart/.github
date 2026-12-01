@@ -66,7 +66,7 @@ caller keeps working.
 | `deps-verify.yml` | Renovate/Dependabot PRs | Reads the PR checks result, reads upstream changelogs, fixes code the update broke, posts a one-comment verdict. Never merges. |
 | `deps-automerge.yml` | verdict labels, `review / verdict`, `renovate/stability-days`, PR Checks done | Merges a dependency bot's minor, patch or lock file PR once it is `deps:verified`, or `deps:fixed` and approved, and the required check is green, and only into the default branch. Three more policies, steps of the same one job, merge the clean back-merge PR a hotfix release opens on `chore/backmerge-*`, an approved security patch on the hotfix lane, and the org App's pure, approved standards sync. No agent decides a merge |
 | `change-merge.yml` | `change / recomputed`, `change / judge-skipped`, `judge / verdict`, PR Checks done | Merges the org App's `change-request/*` PR once the change was recomputed and judged (or the owner skipped the judge) and the required check is green. `CHANGE_REQUESTS_FROZEN` stops it. No agent decides a merge |
-| `mirror-merge.yml` | `mirror / recomputed`, PR Checks done | Merges the org App's `chore/mirror-sync` PR once the caller's sync recomputed it and found nothing that widens access, and the required check is green. `MIRROR_SYNC_FROZEN` stops it. No agent decides a merge |
+| `mirror-merge.yml` | `mirror / recomputed`, PR Checks done | Merges the org App's mirror-sync PR (`chore/mirror-sync`, or the caller's `branch`; optionally `require-review`) once the caller's sync recomputed it and found nothing that widens access, and the required check is green. `MIRROR_SYNC_FROZEN` stops it. No agent decides a merge |
 | `pr-review.yml` | `ready_for_review`, `agent:review` | Second-opinion review, deeper on sensitive paths. Publishes the `review / verdict` status and a `review-verdict.json` artifact |
 | `issue-triage.yml` | issue opened or reopened, `agent:triage`, `@claude triage`, manual dispatch with `issue-number`, a plain comment on an issue in `Needs info` | Classifies, sets fields, then plans or asks blocking questions with a draft message for a person to send. The answer, commented on the issue, runs it again. On an Epic or an Initiative the plan proposes child issues in a ```` ```children ```` block |
 | `issue-decompose.yml` | `agent:decompose`, applied by a person | Creates the children triage proposed on an Epic or an Initiative as sub-issues, with a script, not an agent. Nothing is created when one entry is bad. The rules are in `actions/decompose/decompose.sh` |
@@ -2309,14 +2309,29 @@ policy `mirror-sync`, and merges when all of these hold:
 | Rule | Refused when |
 |---|---|
 | not frozen | the repository variable `MIRROR_SYNC_FROZEN` is `true` |
-| the head | is not `chore/mirror-sync` |
+| the head | is not the caller's `branch` (`chore/mirror-sync` by default; only a `chore/` branch is accepted) |
 | the base | is not the default branch, or either is unreadable |
 | the author | the PR or any commit is not the org App's, or the App's login is unreadable |
 | no conflict | `mergeable_state` is `dirty` (the next sync rebuilds the branch) |
 | the required check | is not `success` on the head |
 | `mirror / recomputed` | is not `success` from the org App |
+| `review / verdict` | with `require-review: true` only: is not `success` from the org App (the gate requests it) |
 
-No `review / verdict` is asked for: the recomputation stands in. The merge is a
+By default no `review / verdict` is asked for: the recomputation stands in.
+Two inputs widen who can call it without widening what it merges:
+
+- `branch` names the sync branch when it is not `chore/mirror-sync`, for a sync
+  another repository pushes in. The target, never the pushing repository, posts
+  `mirror / recomputed`.
+- `require-review: true` also needs pr-review to approve the head. Use it when
+  the mirrored content changes runtime behaviour: the recomputation proves the
+  copy is faithful, the review reads what the copy changes.
+
+Whoever rebuilds the branch must not push it again when it already carries the
+same content: a new head discards `mirror / recomputed` and the review, so a
+daily re-push keeps the PR from ever merging. A sync commit names its source in
+a `Mirror-Source: <owner/repo>@<sha>` trailer, so a recompute reads it with
+`git interpret-trailers` rather than from prose. The merge is a
 squash under the PR's title with the commits' trailers, pinned to the head it
 read. The caller passes only the two org App secrets:
 

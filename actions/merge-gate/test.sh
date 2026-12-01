@@ -312,6 +312,20 @@ decide "mirror: the App's newer failure wins"                     false "${MS[@]
 decide "mirror: change / recomputed does not stand in"            false "${MS[@]}" "STATUSES=$(sts "$RC")"
 decide "mirror: frozen (the kill switch)"                         false "${MS[@]}" KILL=false
 decide "mirror: recomputed by the App, green"                     true  "${MS[@]}"
+# A sync another repository pushes in names its own chore/ branch and may
+# require the review (merge-gate's mirror-branch and mirror-review).
+MP=("${MS[@]}" HEAD_REF=chore/sync-probe-catalog MIRROR_BRANCH=chore/sync-probe-catalog)
+decide "mirror: a named branch, the default head"                 false "${MS[@]}" MIRROR_BRANCH=chore/sync-probe-catalog
+decide "mirror: the default branch name, a named head"            false "${MP[@]}" MIRROR_BRANCH=
+decide "mirror: a named branch outside chore/"                    false "${MS[@]}" HEAD_REF=feat/x MIRROR_BRANCH=feat/x
+decide "mirror: a named branch, recomputed and green"             true  "${MP[@]}"
+MV=$(st 'review / verdict' success 'app[bot]' 2)
+decide "mirror: review required, none yet"                        false "${MP[@]}" MIRROR_REVIEW=true
+decide "mirror: review required, changes asked"                   false "${MP[@]}" MIRROR_REVIEW=true "STATUSES=$(sts "$MR" "$(st 'review / verdict' failure 'app[bot]' 2)")"
+decide "mirror: review required, approved by another identity"    false "${MP[@]}" MIRROR_REVIEW=true "STATUSES=$(sts "$MR" "$(st 'review / verdict' success mallory 2)")"
+decide "mirror: review required, approved, not recomputed"        false "${MP[@]}" MIRROR_REVIEW=true "STATUSES=$(sts "$MV")"
+decide "mirror: review required, approved and recomputed"         true  "${MP[@]}" MIRROR_REVIEW=true "STATUSES=$(sts "$MR" "$MV")"
+decide "mirror: review not required, approval alone is not enough" false "${MP[@]}" "STATUSES=$(sts "$MV")"
 says "mirror, a wrong head" "the head branch is feat/x, not chore/mirror-sync" "${MS[@]}" HEAD_REF=feat/x
 says "mirror, a conflict" "the sync conflicts with develop: the next sync rebuilds the branch" "${MS[@]}" MERGEABLE=dirty
 says "mirror, held for a person" "mirror / recomputed is failure: the sync waits for a person" \
@@ -320,6 +334,10 @@ says "mirror, a forged status" \
   "mirror / recomputed is missing: the sync waits for a person (not counted: mirror / recomputed by mallory; only app[bot] posts these)" \
   "${MS[@]}" "STATUSES=$(sts "$(st 'mirror / recomputed' success mallory 1)")"
 wants "a mirror sync never asks for a review"       false "${MS[@]}"
+wants "a mirror sync that requires one asks for it"  true  "${MP[@]}" MIRROR_REVIEW=true
+wants "a required mirror review already in flight"    false "${MP[@]}" MIRROR_REVIEW=true 'LABELS=["agent:review"]'
+says "mirror, a review required" "a mirror sync waits for review / verdict, which the head does not have yet" "${MP[@]}" MIRROR_REVIEW=true
+says "mirror, a branch outside chore/" "the mirror branch is not a chore/ branch" "${MS[@]}" HEAD_REF=feat/x MIRROR_BRANCH=feat/x
 check "mirror: a conflict is never a rebase request" grep -qx 'rebase=false' <<<"$(gd "${MS[@]}" MERGEABLE=dirty)"
 
 # A status counts only from the identity that posts it.

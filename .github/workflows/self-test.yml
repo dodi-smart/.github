@@ -1599,7 +1599,7 @@ jobs:
           if set(cm[True]['workflow_call'].get('secrets') or {}) != {'GH_APP_CLIENT_ID', 'GH_APP_PRIVATE_KEY'}:
               bad.append('change-merge takes the two org App secrets and nothing else')
           # mirror-merge: the same shape, policy mirror-sync, stopped by the
-          # caller's MIRROR_SYNC_FROZEN, only on chore/mirror-sync.
+          # caller's MIRROR_SYNC_FROZEN, only on the caller's chore/ sync branch.
           mm = load('.github/workflows/mirror-merge.yml')
           mjobs = mm['jobs']
           if 'concurrency' in mm or set(mjobs) != {'merge'}:
@@ -1610,10 +1610,15 @@ jobs:
               mw = (msteps[0].get('with') or {}) if len(msteps) == 1 else {}
               if mw.get('policy') != 'mirror-sync' or 'vars.MIRROR_SYNC_FROZEN' not in str(mw.get('kill-switch')):
                   bad.append('mirror-merge must call merge-gate once, policy mirror-sync, its kill switch MIRROR_SYNC_FROZEN')
+              if 'inputs.branch' not in str(mw.get('mirror-branch')) or 'inputs.require-review' not in str(mw.get('mirror-review')):
+                  bad.append('mirror-merge must hand its branch and require-review inputs to merge-gate')
+              mi = mm[True]['workflow_call'].get('inputs') or {}
+              if (mi.get('branch') or {}).get('default') != 'chore/mirror-sync' or (mi.get('require-review') or {}).get('default') is not False:
+                  bad.append('mirror-merge defaults must stay chore/mirror-sync and no review, so existing callers are unchanged')
               cond = str(mjob.get('if'))
               for need in ('workflow_run.event == ', 'workflow_run.conclusion == ', 'head_repository.full_name == github.repository',
-                           'branches[0].name == \'chore/mirror-sync\'', 'head_branch == \'chore/mirror-sync\'',
-                           'context == \'mirror / recomputed\''):
+                           'branches[0].name == inputs.branch', 'head_branch == inputs.branch',
+                           'startsWith(inputs.branch, \'chore/\')', 'context == \'mirror / recomputed\''):
                   if need not in cond:
                       bad.append('the mirror-merge job condition lacks ' + need)
               if mjob.get('permissions') != {'contents': 'read', 'pull-requests': 'read', 'checks': 'read', 'statuses': 'read'}:

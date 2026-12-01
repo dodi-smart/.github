@@ -69,12 +69,17 @@
 #              `success`: the caller's own tools, run from the default branch,
 #              produced the PR's tree, and nothing in it widens who may read
 #              what. A mirror that does is held there, for a person. No
-#              `review / verdict`: the recomputation stands in. Squashed with the
-#              commits' trailers. Kill switch: the caller's MIRROR_SYNC_FROZEN.
+#              `review / verdict` by default: the recomputation stands in. A
+#              caller may name another `chore/` sync branch (MIRROR_BRANCH, for a
+#              sync another repository pushes in) and may require the review
+#              (MIRROR_REVIEW=true, for a mirror whose content changes runtime
+#              behaviour). Squashed with the commits' trailers. Kill switch: the
+#              caller's MIRROR_SYNC_FROZEN.
 #   3. the required check is `success` on the head commit
 #   4. every commit on the PR is by an allowed author (not for `backmerge` or
 #      `hotfix`)
-#   5. hotfix, standards-sync and a regenerated back-merge: `review / verdict`
+#   5. hotfix, standards-sync, a regenerated back-merge and a mirror sync whose
+#      caller asked for it (MIRROR_REVIEW): `review / verdict`
 #      approves the head. When it is missing and no `agent:review` request is in
 #      flight, `review-wanted` has merge-gate request one (actions/request-review),
 #      even when an earlier rule holds the merge: an agent-touched sync is
@@ -119,7 +124,8 @@ SKIPPED_CONTEXT='change / judge-skipped'
 # What the calling repository's mirror sync posts on its PR: its tools, run from
 # the default branch, produced the PR's tree and found nothing that needs a person.
 MIRROR_CONTEXT='mirror / recomputed'
-MIRROR_BRANCH='chore/mirror-sync'
+# The caller names its sync branch (merge-gate's `mirror-branch`).
+MIRROR_BRANCH="${MIRROR_BRANCH:-chore/mirror-sync}"
 # The contexts that count only when the org App posted them.
 APP_CONTEXTS=("$REVIEW_CONTEXT" "$VERIFY_CONTEXT" "$RENDER_CONTEXT" "$JUDGE_CONTEXT" "$RECOMPUTED_CONTEXT" "$SKIPPED_CONTEXT" "$MIRROR_CONTEXT")
 SYNC_BRANCH='chore/standards-sync'
@@ -140,7 +146,7 @@ has() { grep -qxF "$1" <<<"$labels"; }
 # verdict and reason), and for standards-sync AUTHOR, APP_BOT (the org App's
 # login), VERIFY and RENDER, and for change-request HEAD_REF, AUTHOR,
 # APP_BOT, RECOMPUTED, JUDGE and SKIPPED, and for mirror-sync HEAD_REF, AUTHOR,
-# APP_BOT and MIRROR. decide runs it and sets review_wanted.
+# APP_BOT, MIRROR, MIRROR_BRANCH and MIRROR_REVIEW. decide runs it and sets review_wanted.
 rules() {
   labels=$(jq -r '.[]' <<<"$LABELS")
   merge=false rebase=false needs_review=''
@@ -225,12 +231,14 @@ rules() {
         || { reason="waits for $JUDGE_CONTEXT to approve (it is ${JUDGE:-missing}), or $SKIPPED_CONTEXT from the org App"; return; }
       ok="a recomputed change, approved by the judge or with the judge skipped by the owner, and the required check passed" ;;
     mirror-sync)
+      [[ $MIRROR_BRANCH == chore/?* ]] || { reason="the mirror branch is not a chore/ branch"; return; }
       if [ "${HEAD_REF:-}" != "$MIRROR_BRANCH" ]; then reason="the head branch is ${HEAD_REF:-unreadable}, not $MIRROR_BRANCH"; return; fi
       base_is "${DEFAULT_BRANCH:-}" 'the default branch' || return 0
       app_pr || return 0
       if [ "${MERGEABLE:-}" = dirty ]; then reason="the sync conflicts with $BASE_REF: the next sync rebuilds the branch"; return; fi
+      if [ "${MIRROR_REVIEW:-}" = true ]; then needs_review="a mirror sync"; fi
       [ "${MIRROR:-}" = success ] || { reason="$MIRROR_CONTEXT is ${MIRROR:-missing}: the sync waits for a person"; return; }
-      ok="a recomputed mirror sync, and the required check passed" ;;
+      ok="a recomputed mirror sync${needs_review:+, approved}, and the required check passed" ;;
     *) reason="unknown policy '${POLICY}'"; return ;;
   esac
   if [ "$CHECK" != success ]; then reason="the required check is ${CHECK:-missing}"; return; fi

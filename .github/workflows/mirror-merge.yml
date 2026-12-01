@@ -11,13 +11,23 @@
 # actions/merge-gate (policy `mirror-sync`); the rules are in
 # actions/merge-gate/gate.sh.
 #
+# Two inputs generalise it beyond one repository's own scheduled mirror:
+#   branch          the sync branch, `chore/mirror-sync` by default. A sync that
+#                   another repository pushes in (a vendored catalog) names its
+#                   own `chore/` branch; the gate refuses any other prefix.
+#   require-review  'true' also needs pr-review's `review / verdict` to approve
+#                   the head, and the gate requests it. For a mirror whose
+#                   content changes runtime behaviour: the recomputation proves
+#                   the copy, the review reads the change.
+#
 # Kill switch: the calling repository's variable MIRROR_SYNC_FROZEN set to
 # 'true', the same variable its sync workflow reads, so one switch stops both
 # the next sync and its merge. It stops nothing else.
 #
 # The caller listens for every event that can complete the evidence, and each
 # run decides once and exits:
-#   status                      `mirror / recomputed` turned `success`
+#   status                      `mirror / recomputed` turned `success`, or
+#                               (require-review) `review / verdict` did
 #   workflow_run (PR Checks)    the required check finished
 #
 # Only the two org App secrets, never `inherit`.
@@ -29,6 +39,12 @@ on:
       required-check:
         type: string
         default: "checks / PR Checks"   # check run name; the pr-checks summary job as a caller sees it
+      branch:
+        type: string
+        default: "chore/mirror-sync"    # the sync branch; only a `chore/` branch is accepted
+      require-review:
+        type: boolean
+        default: false                  # also wait for `review / verdict` to approve
     secrets:
       GH_APP_CLIENT_ID:   { required: false }
       GH_APP_PRIVATE_KEY: { required: false }
@@ -43,14 +59,16 @@ jobs:
   # all again from the live PR.
   merge:
     if: >-
-      vars.MIRROR_SYNC_FROZEN != 'true' && ((github.event_name == 'status' && github.event.state == 'success'
-        && github.event.context == 'mirror / recomputed'
-        && github.event.branches[0].name == 'chore/mirror-sync')
+      vars.MIRROR_SYNC_FROZEN != 'true' && startsWith(inputs.branch, 'chore/')
+      && ((github.event_name == 'status' && github.event.state == 'success'
+        && (github.event.context == 'mirror / recomputed'
+          || (inputs.require-review && github.event.context == 'review / verdict'))
+        && github.event.branches[0].name == inputs.branch)
       || (github.event_name == 'workflow_run'
         && github.event.workflow_run.event == 'pull_request'
         && github.event.workflow_run.conclusion == 'success'
         && github.event.workflow_run.head_repository.full_name == github.repository
-        && github.event.workflow_run.head_branch == 'chore/mirror-sync'))
+        && github.event.workflow_run.head_branch == inputs.branch))
     runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
     timeout-minutes: 10
     permissions:
@@ -67,6 +85,8 @@ jobs:
         with:
           policy:         mirror-sync
           required-check: ${{ inputs.required-check }}
+          mirror-branch:  ${{ inputs.branch }}
+          mirror-review:  ${{ inputs.require-review }}
           # Set the variable to exactly 'true': Actions compares strings
           # ignoring case but cannot trim.
           kill-switch:    ${{ vars.MIRROR_SYNC_FROZEN == 'true' && 'false' || '' }}

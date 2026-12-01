@@ -583,9 +583,8 @@ jobs:
           bot-id:   ${{ env.FIX_ID }}
           # run-agent writes a needs-manual verdict naming the cause whenever
           # the agent leaves no valid one, so publish reads one file always.
-          report-file:     ${{ runner.temp }}/deps-verdict.json
-          # Written outside the checkout; see run-agent's header.
-          write-files:     ${{ runner.temp }}/deps-bumps.json ${{ runner.temp }}/deps-verdict.md
+          # Under run-agent's output-dir, as are the prompt's other files.
+          report-file:     ${{ runner.temp }}/agent-out/deps-verdict.json
           report-valid:    '.verdict | IN("verified", "fixed", "needs-manual")'
           report-fallback: '{"verdict": "needs-manual"}'
           allowed-tools: 'Bash "Bash(gh:*)" Read Write Edit Grep Glob WebFetch'
@@ -651,7 +650,7 @@ jobs:
                  matching `${{ steps.setup.outputs.version-files }}`. Pick the
                  lowest version that satisfies the requirement and cite the
                  note or log line that requires it. Record every such change in
-                 `${{ runner.temp }}/deps-bumps.json`:
+                 `${{ runner.temp }}/agent-out/deps-bumps.json`:
                    [{"name": "gradle", "from": "9.5.0", "to": "9.6.0", "why": "AGP 9.4.1 requires Gradle 9.6"}]
                - Re-run the failed commands until they pass.
                - Commit with `git commit -m "chore(deps): adapt to <pkg> <version>"`
@@ -666,13 +665,13 @@ jobs:
                build you did not change needs no re-run. A major is never
                merged by automation, so say plainly in the comment what a
                reviewer has to check.
-            6. Write `${{ runner.temp }}/deps-verdict.json`:
+            6. Write `${{ runner.temp }}/agent-out/deps-verdict.json`:
                  {"verdict": "verified" | "fixed" | "needs-manual", "reason": "<one line>"}
                - `verified`: build green, nothing breaking reaches this repo.
                - `fixed`: you committed a fix in this run and the commands pass.
                - `needs-manual`: anything else. A red build you did not fix is
                  always this, including one that was already red on the base.
-            7. Write `${{ runner.temp }}/deps-verdict.md`, the body of the PR
+            7. Write `${{ runner.temp }}/agent-out/deps-verdict.md`, the body of the PR
                comment. The job writes the verdict line above it from the
                JSON, so do not repeat the verdict or the reason. Hard limit
                1000 characters. Exactly this shape:
@@ -705,8 +704,10 @@ jobs:
         run: |
           set -euo pipefail
           reason="Lock file maintenance; the repo's checks passed."
-          jq -nc --arg r "$reason" '{verdict: "verified", reason: $r}' > "$RUNNER_TEMP/deps-verdict.json"
-          echo "No dependency versions changed, only lock files." > "$RUNNER_TEMP/deps-verdict.md"
+          # run-agent did not run, so its output-dir does not exist yet.
+          ( umask 077; mkdir -p "$RUNNER_TEMP/agent-out" )
+          jq -nc --arg r "$reason" '{verdict: "verified", reason: $r}' > "$RUNNER_TEMP/agent-out/deps-verdict.json"
+          echo "No dependency versions changed, only lock files." > "$RUNNER_TEMP/agent-out/deps-verdict.md"
 
       # Still the same open PR at the head this job checked out. A PR merged,
       # closed or pushed to while the job ran gets nothing pushed or
@@ -746,7 +747,7 @@ jobs:
           refuse-paths:   ${{ steps.setup.outputs.lockfiles }}
           keep-range:     origin/${{ needs.gate.outputs.base-ref }}..${{ steps.facts.outputs.base-sha }}
           record-paths:   ${{ steps.setup.outputs.version-files }}
-          records-file:   ${{ runner.temp }}/deps-bumps.json
+          records-file:   ${{ runner.temp }}/agent-out/deps-bumps.json
           record-trailer: Deps-Verify-Bump
           lock:           ${{ steps.setup.outputs.lock }}
           lockfiles:      ${{ steps.setup.outputs.lockfiles }}
@@ -785,8 +786,8 @@ jobs:
           ROUNDS:   ${{ steps.facts.outputs.fix-rounds }}
           REFUSED:  ${{ steps.push.outputs.refused }}
           PR_AUTHOR: ${{ needs.gate.outputs.author }}
-          JSON:     ${{ runner.temp }}/deps-verdict.json
-          MD:       ${{ runner.temp }}/deps-verdict.md
+          JSON:     ${{ runner.temp }}/agent-out/deps-verdict.json
+          MD:       ${{ runner.temp }}/agent-out/deps-verdict.md
           COMMENT:  ${{ runner.temp }}/deps-comment.md
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           # `fallback` when run-agent wrote the report; `workflow-mismatch` when

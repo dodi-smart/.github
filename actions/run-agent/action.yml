@@ -50,9 +50,13 @@
 #   RUNNER_TEMP is outside the checkout on every runner, and Claude Code
 #   refuses a Write call or a Bash `> file` to a path outside its working
 #   directories unless an `Edit` allow rule names it. A headless run cannot
-#   ask, so it refuses. Hence one `Edit(//path)` rule per report file. Never
-#   `--add-dir` RUNNER_TEMP instead: the agent's settings file, secrets
-#   included, lives there.
+#   ask, so it refuses. Hence ONE rule, `Edit(//$RUNNER_TEMP/agent-out/**)`,
+#   for a directory run-agent recreates empty before every run (`output-dir`).
+#   Never `--add-dir` RUNNER_TEMP instead: the agent's settings file, secrets
+#   included, lives there, beside agent-out and outside the rule. The name is
+#   fixed rather than random because a prompt is rendered before this action
+#   starts, so it can only name a path it already knows. Reports stay out of
+#   the checkout because a pull request controls what is in it.
 name: Run agent
 description: Invoke claude-code-action with the org's tool allowlist, model policy and reporting defaults.
 
@@ -197,13 +201,16 @@ inputs:
       A JSON file the prompt tells the agent to write. When it is set, run-agent
       guarantees the file exists after the run: if the agent left none, or one
       `report-valid` rejects, it writes `report-fallback` with a `why` field
-      naming the cause. Callers read one file on every path.
+      naming the cause. Callers read one file on every path. It must be a plain
+      absolute path inside `output-dir`, i.e. `<runner.temp>/agent-out/<name>`,
+      or the step fails. A container job, whose `runner.temp` differs from the
+      runner's RUNNER_TEMP, is refused the same way.
     default: ''
   write-files:
     description: >-
-      Other files the prompt tells the agent to write, as absolute paths,
-      space or newline separated. Each one, and `report-file`, becomes an
-      `Edit(//path)` allow rule for that exact file. See the header.
+      Deprecated and ignored; removed at v2. Write every file under `output-dir`
+      instead, which the agent may write without a rule per file. Setting it
+      only warns.
     default: ''
   report-valid:
     description: 'jq expression that is `true` for an acceptable report, e.g. `.verdict | IN("a", "b")`.'
@@ -249,6 +256,12 @@ outputs:
   report:
     description: '`agent` when the agent wrote a valid report-file, `fallback` when run-agent wrote it, empty without a report-file.'
     value: ${{ steps.report.outputs.source }}
+  output-dir:
+    description: >-
+      The one directory outside the checkout the agent may write, always
+      `<runner.temp>/agent-out`. Recreated empty on every call, so a job
+      that calls run-agent twice loses the first call's files unless it moves them.
+    value: ${{ steps.out.outputs.dir }}
   model:
     description: 'The model the agent ran on.'
     value: ${{ steps.model.outputs.model }}
@@ -309,23 +322,48 @@ runs:
         AGENT_HOOKS: ${{ inputs.agent-hooks }}
       run: '"$GITHUB_ACTION_PATH/org-hooks.sh"'
 
-    # See the header. A path is refused rather than quoted when it holds a
-    # character the rule would read as a pattern or the tool list would split on.
-    - id: writable
-      if: inputs.report-file != '' || inputs.write-files != ''
+    # See the header. `rm -rf` drops a planted symlink itself, never its target,
+    # and a self-hosted runner's stale report. No `if`: the report step writes
+    # its fallback here on the workflow-mismatch path too. A path is refused
+    # rather than quoted when it holds a character the rule would read as a
+    # pattern or the tool list would split on.
+    - id: out
       shell: bash
       env:
-        FILES: ${{ inputs.report-file }} ${{ inputs.write-files }}
+        REPORT:      ${{ inputs.report-file }}
+        WRITE_FILES: ${{ inputs.write-files }}
       run: |
         set -euf -o pipefail
+        dir="$RUNNER_TEMP/agent-out"
+        if ! rm -rf -- "$dir" || ! ( umask 077; mkdir -- "$dir" ); then
+          echo "::error title=Agent output directory refused::run-agent could not recreate $dir. A self-hosted runner may hold one another user left; remove it."
+          exit 1
+        fi
+        if [ ! -d "$dir" ] || [ -L "$dir" ]; then
+          echo "::error title=Agent output directory refused::$dir is not a directory run-agent created."
+          exit 1
+        fi
+        real="$(cd -- "$dir" && pwd -P)"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        plain() { [[ $1 =~ ^/[A-Za-z0-9._/+@-]+$ ]] && [[ $1/ != */./* && $1/ != */../* ]]; }
         rules=''
-        for f in $FILES; do
-          if ! [[ $f =~ ^/[A-Za-z0-9._/+@-]+$ ]] || [[ $f/ == */./* || $f/ == */../* ]]; then
-            echo "::error title=Agent write path refused::$f is not a plain absolute path, so no exact allow rule can name it."
-            exit 1
-          fi
-          rules+="${rules:+ }\"Edit(/$f)\""
-        done
+        if plain "$dir" && plain "$real"; then
+          rules="\"Edit(/$dir/**)\""
+          [ "$real" = "$dir" ] || rules+=" \"Edit(/$real/**)\""
+        elif [ -n "$REPORT" ]; then
+          echo "::error title=Agent output directory refused::$dir is not a plain absolute path, so no allow rule can name it, and the agent could not write $REPORT."
+          exit 1
+        else
+          echo "::warning title=Agent output directory refused::$dir is not a plain absolute path, so the agent may not write outside the checkout."
+        fi
+        inside=false
+        if [ -n "$REPORT" ] && plain "$REPORT" && [[ $REPORT != */ ]] \
+           && [[ $REPORT == "$dir"/?* || $REPORT == "$real"/?* ]]; then inside=true; fi
+        if [ -n "$REPORT" ] && [ "$inside" = false ]; then
+          echo "::error title=Agent report path refused::$REPORT is not a plain absolute path inside $dir, the only directory outside the checkout the agent may write. Use <runner.temp>/agent-out/<name>."
+          exit 1
+        fi
+        [ -z "$WRITE_FILES" ] || echo "::warning title=write-files is deprecated::run-agent ignores write-files and will drop it at v2. Write those files under $dir, which the agent may already write."
         echo "rules=$rules" >> "$GITHUB_OUTPUT"
 
     # Fail fast on the combination that silently posts nothing. See the header.
@@ -435,7 +473,7 @@ runs:
         claude_args: >-
           --model ${{ steps.model.outputs.model }}
           --settings '{"disableAllHooks":true}'
-          --allowed-tools ${{ inputs.allowed-tools }} ${{ steps.writable.outputs.rules }}
+          --allowed-tools ${{ inputs.allowed-tools }} ${{ steps.out.outputs.rules }}
           ${{ steps.model.outputs.max-turns != '' && format('--max-turns {0}', steps.model.outputs.max-turns) || '' }}
           ${{ format('--append-system-prompt "{0} {1}"', inputs.house-style, inputs.append-system-prompt) }}
 
@@ -532,7 +570,7 @@ runs:
     # sure it exists and passes `report-valid` on every path, the skipped and
     # failed ones included, so a caller never words "wrote no report" itself.
     - id: report
-      if: always() && inputs.report-file != ''
+      if: always() && inputs.report-file != '' && steps.out.outcome == 'success'
       shell: bash
       env:
         FILE:     ${{ inputs.report-file }}
@@ -549,6 +587,9 @@ runs:
         why="${WHY:-The agent finished${TURNS:+ after $TURNS turn(s)} without writing a valid $(basename "$FILE").}"
         why+="${DENIED:+ Claude Code refused: $DENIED.}"
         mkdir -p "$(dirname "$FILE")"
+        # Replace the file, never write through it: the agent may have left a
+        # symlink here. A parent directory is the agent's, as is its Bash.
+        rm -f -- "$FILE"
         jq -n --argjson f "$FALLBACK" --arg why "$why" '$f + {why: $why}' > "$FILE"
         {
           echo "source=fallback"

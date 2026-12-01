@@ -571,11 +571,9 @@ jobs:
                        'plugin steps that flag unlocks.')
 
           w = agent.get('with') or {}
-          named = str(w.get('report-file', '')) + ' ' + str(w.get('write-files', ''))
-          for f in ('review-body.md', 'review-verdict.json'):
-              if D + 'runner.temp }}/' + f not in named:
-                  sys.exit('::error::PR Review asks the agent to write %s but does not pass it to run-agent as '
-                           'report-file or write-files, so Claude Code refuses the write.' % f)
+          if not str(w.get('report-file', '')).startswith(D + 'runner.temp }}/agent-out/'):
+              sys.exit('::error::PR Review passes run-agent a report-file outside agent-out, the one '
+                       'directory the agent may write outside the checkout, so Claude Code refuses the write.')
 
           verdict = [s for s in steps if s.get('id') == 'verdict'][0]
           if 'review-body.md' not in verdict['run']:
@@ -595,6 +593,68 @@ jobs:
                            'action skipped is reported as the agent writing nothing.')
           print('PR Review requires the file it posts')
           "
+
+      # A path outside agent-out is refused by Claude Code and the run still goes
+      # green on a fallback report; a reader left on an old path reads nothing.
+      - name: Agent-written files live in run-agent's output directory
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, re, sys
+          from lib import load, uses, D
+          OUT = 'agent-out/'
+          # Inputs the job wrote for the agent to read. Not the agent's to write.
+          READ_ONLY = {'scoped.diff', 'scoped.log', 'deps-logs', 'deps-logs/ci.log', 'factory/ci.log', 'factory/review.md'}
+          # Files the agent writes, and the staging copy pr-review uploads as an artifact.
+          WRITTEN = ('review-body.md', 'review-verdict.json', 'deps-verdict.json', 'deps-verdict.md',
+                     'deps-bumps.json', 'pr.json')
+          STAGING = {'review-verdict/review-verdict.json'}
+          # A plain expression, or a format() placeholder beside runner.temp.
+          temp = re.compile(re.escape(D + 'runner.temp }}/') + r'([\w./-]*\w)')
+          fmt = re.compile(r'\{\d\}/([\w./-]*\w)')
+          written = re.compile(r'(\S*)/(' + '|'.join(map(re.escape, WRITTEN)) + r')\b')
+          bad = []
+          for p in sorted(glob.glob('.github/workflows/*.yml')):
+              if p.endswith('self-test.yml'):
+                  continue
+              for jn, job in (load(p).get('jobs') or {}).items():
+                  for i, st in enumerate(job.get('steps') or []):
+                      if 'actions/run-agent@' not in uses(st):
+                          continue
+                      w, where = st.get('with') or {}, '%s %s step %d' % (p, jn, i)
+                      if 'write-files' in w:
+                          bad.append('%s passes write-files, which run-agent ignores' % where)
+                      rf = str(w.get('report-file', ''))
+                      if rf and not rf.startswith(D + 'runner.temp }}/' + OUT):
+                          bad.append('%s report-file %s is outside agent-out' % (where, rf))
+                      blob = str(w) + ' ' + str(st.get('env') or {})
+                      named = temp.findall(blob) + (fmt.findall(blob) if 'runner.temp)' in blob else [])
+                      for m in named:
+                          if not m.startswith(OUT) and m not in READ_ONLY:
+                              bad.append('%s names runner.temp/%s, outside agent-out' % (where, m))
+              for m in written.finditer(open(p).read()):
+                  if not m.group(1).endswith('agent-out') and not m.group(0).endswith(tuple(STAGING)):
+                      bad.append('%s reads or writes %s outside agent-out' % (p, m.group(0)))
+          ra = load('actions/run-agent/action.yml')
+          steps = ra['runs']['steps']
+          ids = [s.get('id') for s in steps]
+          if 'out' not in ids or ids.index('out') > ids.index('agent'):
+              bad.append('run-agent has no out step before the agent')
+          elif 'steps.out.outputs.rules' not in steps[ids.index('agent')]['with']['claude_args']:
+              bad.append('run-agent no longer passes the agent-out rule in claude_args')
+          if 'output-dir' not in (ra.get('outputs') or {}):
+              bad.append('run-agent lost its output-dir output')
+          for s in steps:
+              if s.get('id') != 'out' and 'inputs.write-files' in str(s):
+                  bad.append('run-agent step %s still reads write-files' % (s.get('id') or s.get('name')))
+          if OUT in open('actions/run-agent/agent-env.sh').read():
+              bad.append('agent-env.sh writes into agent-out, where the agent can read its secrets')
+          if bad:
+              for b in dict.fromkeys(bad):
+                  print('::error::' + b)
+              sys.exit(1)
+          print('every agent-written file is under run-agent output-dir')
+          PY
 
           python3 -c "
           import sys, yaml

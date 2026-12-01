@@ -273,6 +273,8 @@ jobs:
           git config user.email '41898282+claude[bot]@users.noreply.github.com'
           OUT="$RUNNER_TEMP/factory"
           echo "OUT=$OUT" >> "$GITHUB_ENV"
+          # The agent writes only under run-agent's output-dir; see its header.
+          echo "PR_REPORT=$RUNNER_TEMP/agent-out/pr.json" >> "$GITHUB_ENV"
           mkdir -p "$OUT"
           {
             echo "base-sha=$(git rev-parse HEAD)"
@@ -304,7 +306,7 @@ jobs:
           allowed-tools: 'Bash "Bash(gh:*)" Read Write Edit Grep Glob'
           # run-agent guarantees this file on every path, with `why` when the
           # agent left none, so the steps below read one file.
-          report-file:     ${{ runner.temp }}/factory/pr.json
+          report-file:     ${{ runner.temp }}/agent-out/pr.json
           report-valid:    '(.title | type == "string" and length > 0) and (.body | type == "string" and length > 0)'
           report-fallback: '{"title": "", "body": ""}'
           prompt: |
@@ -346,7 +348,7 @@ jobs:
 
             ## Report
 
-            Write `${{ runner.temp }}/factory/pr.json` with the Write tool:
+            Write `${{ runner.temp }}/agent-out/pr.json` with the Write tool:
 
               {"title": "<PR title>", "body": "<PR body, markdown>"}
 
@@ -390,7 +392,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
-          subject=$(jq -r '.title // ""' "$OUT/pr.json" 2>/dev/null | head -n 1 | tr -d '\r' || true)
+          subject=$(jq -r '.title // ""' "$PR_REPORT" 2>/dev/null | head -n 1 | tr -d '\r' || true)
           echo "subject=$subject" >> "$GITHUB_OUTPUT"
 
       # Only this step pushes, as round 0, one commit, to a branch that must
@@ -422,9 +424,9 @@ jobs:
           set -euo pipefail
           title=$(git log -1 --format=%s "$SHA")
           {
-            body=$(jq -r '.body // ""' "$OUT/pr.json" 2>/dev/null || true)
+            body=$(jq -r '.body // ""' "$PR_REPORT" 2>/dev/null || true)
             if [ -n "$body" ]; then printf '%s\n' "$body"
-            else printf 'The agent wrote no PR body: %s\n' "$(jq -r '.why // "see the run log"' "$OUT/pr.json" 2>/dev/null || echo 'see the run log')"; fi
+            else printf 'The agent wrote no PR body: %s\n' "$(jq -r '.why // "see the run log"' "$PR_REPORT" 2>/dev/null || echo 'see the run log')"; fi
             echo
             case "$TIER" in
               merge) echo "This PR may merge on its own once PR Checks and review pass. Add \`agent:no-touch\` to stop it." ;;

@@ -134,21 +134,26 @@ EOF
 }
 expect "a routed label reaches label_trigger, triage fails on a self-skip, and clears agent:triage last" self_skip_wired
 
-# The files the agent writes outside the checkout reach the tool list. That
-# pr-review names both of its own is a Self test check.
-writable_wired() {
+# The agent's one output directory reaches the tool list, on every path. That
+# the callers keep their files in it is a Self test check.
+out_wired() {
 python3 - "$ROOT" <<'EOF'
 import sys, yaml
-steps = yaml.safe_load(open(sys.argv[1] + '/actions/run-agent/action.yml'))['runs']['steps']
+doc = yaml.safe_load(open(sys.argv[1] + '/actions/run-agent/action.yml'))
+steps = doc['runs']['steps']
 ids = [s.get('id') for s in steps]
-w = steps[ids.index('writable')]
-assert ids.index('writable') < ids.index('agent'), ids
-assert w['env']['FILES'] == '${{ inputs.report-file }} ${{ inputs.write-files }}', w['env']
+o = steps[ids.index('out')]
+assert ids.index('out') < ids.index('agent'), ids
+assert 'if' not in o, o.get('if')
 call = steps[ids.index('agent')]['with']
-assert '--allowed-tools ${{ inputs.allowed-tools }} ${{ steps.writable.outputs.rules }}' in call['claude_args'], call['claude_args']
+assert '--allowed-tools ${{ inputs.allowed-tools }} ${{ steps.out.outputs.rules }}' in call['claude_args'], call['claude_args']
+assert doc['outputs']['output-dir']['value'] == '${{ steps.out.outputs.dir }}', doc['outputs'].get('output-dir')
+assert 'deprecated' in doc['inputs']['write-files']['description'].lower(), doc['inputs']['write-files']
+rep = steps[ids.index('report')]
+assert "steps.out.outcome == 'success'" in rep['if'], rep['if']
 EOF
 }
-expect "run-agent allows report-file and write-files by exact path" writable_wired
+expect "run-agent allows one output directory, before the agent, with write-files only deprecated" out_wired
 
 # 2. Lift the steps out of the workflow. The push itself is actions/push-round,
 # tested there.
@@ -161,7 +166,7 @@ fix = job['env']
 for sid in ('publish', 'actor', 'renovate'):
     open('%s/%s.sh' % (work, sid), 'w').write(steps[sid]['run'])
 ra = {s.get('id'): s for s in yaml.safe_load(open(root + '/actions/run-agent/action.yml'))['runs']['steps']}
-for sid in ('outcome', 'validate', 'report', 'writable'):
+for sid in ('outcome', 'validate', 'report', 'out'):
     open('%s/%s.sh' % (work, sid), 'w').write(ra[sid]['run'])
 open(work + '/fix.env', 'w').write('FIX_NAME=%r\nFIX_EMAIL=%r\n' % (fix['FIX_NAME'], fix['FIX_EMAIL']))
 push = steps['push']['with']
@@ -375,28 +380,69 @@ expect "the caller's pr and issue win; else the PR comes from a pull_request, a 
 STARTED=$(( $(date +%s) - 3 )) outcome success '[{"type":"result","subtype":"success","is_error":false,"num_turns":1,"total_cost_usd":0.1,"result":"ok"}]'
 expect "with no duration_ms, the wall is the step's clock" grep -Eqx 'wall=(3|4)' "$WORK/out"
 
-# 8d1. run-agent's writable step: one exact Edit rule per report file, wherever
-# RUNNER_TEMP is. A self-hosted slot keeps it under its own work root, beside
+# 8d1. run-agent's out step: one private agent-out under RUNNER_TEMP, wherever
+# that is. A self-hosted slot keeps RUNNER_TEMP under its own work root, beside
 # the workspace rather than inside it, and the rule must not care.
-# writable FILES: prints the rules, exit status is the step's.
-writable() {
-  : > "$WORK/out"
-  ( cd "$WORK" && env -i PATH="$PATH" HOME="$WORK" FILES="$1" GITHUB_OUTPUT="$WORK/out" bash "$WORK/writable.sh" ) > "$WORK/log" 2>&1
+# outdir RUNNER_TEMP [REPORT] [WRITE_FILES]: prints the rules, exit status is
+# the step's. Runs from a separate workspace, as on a runner.
+outdir() {
+  : > "$WORK/out"; mkdir -p "$1" "$WORK/ws"
+  ( cd "$WORK/ws" && env -i PATH="$PATH" HOME="$WORK" RUNNER_TEMP="$1" REPORT="${2:-}" WRITE_FILES="${3:-}" \
+      GITHUB_OUTPUT="$WORK/out" bash "$WORK/out.sh" ) > "$WORK/log" 2>&1
   local rc=$?; sed -n 's/^rules=//p' "$WORK/out"; return $rc
 }
 # The tool list as claude-code-action splits it: shell words.
 tools() { python3 -c 'import shlex, sys; print("\n".join(shlex.split(sys.argv[1])))' "$1"; }
-slot=/var/lib/github-runner/slots/1/work/_temp
-rules=$(writable "$slot/review-verdict.json $slot/review-body.md")
-expect "a RUNNER_TEMP outside the workspace gets one absolute rule per file" test "$rules" = "\"Edit(/$slot/review-verdict.json)\" \"Edit(/$slot/review-body.md)\""
-expect "and they split into tool-list entries of their own" test "$(tools "Bash \"Bash(gh:*)\" Read $rules" | tail -2)" = "Edit(/$slot/review-verdict.json)"$'\n'"Edit(/$slot/review-body.md)"
-expect "a hosted RUNNER_TEMP the same way" test "$(writable /home/runner/work/_temp/review-verdict.json)" = '"Edit(//home/runner/work/_temp/review-verdict.json)"'
-expect "newline-separated paths too" test "$(writable $'/t/a.json\n/t/b.md')" = '"Edit(//t/a.json)" "Edit(//t/b.md)"'
-expect "no files, no rules" test -z "$(writable ' ')"
-for p in 'review.json' '/t/*.md' '/t/../etc/passwd' '/t/./a' '/t/a)b' '/t/a"b' '/t/[ab]'; do
-  writable "$p" > /dev/null; rc=$?
-  expect "$p is refused, and fails the step" bash -c '[ "$1" != 0 ] && grep -q "Agent write path refused" "$2" && ! grep -q "^rules=" "$3"' _ "$rc" "$WORK/log" "$WORK/out"
+P="$(cd "$WORK" && pwd -P)"
+rt="$P/slot/work/_temp"
+rules=$(outdir "$rt")
+expect "a RUNNER_TEMP outside the workspace gets one rule for agent-out" test "$rules" = "\"Edit(/$rt/agent-out/**)\""
+expect "and it splits into a tool-list entry of its own" test "$(tools "Bash \"Bash(gh:*)\" Read $rules" | tail -1)" = "Edit(/$rt/agent-out/**)"
+expect "the directory is the output" grep -qx "dir=$rt/agent-out" "$WORK/out"
+expect "created empty, for the runner user only" bash -c '[ -d "$1" ] && [ -z "$(ls -A "$1")" ] && [ "$(stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1")" = 700 ]' _ "$rt/agent-out"
+hosted="$P/home/runner/work/_temp"
+expect "a hosted RUNNER_TEMP the same way" test "$(outdir "$hosted")" = "\"Edit(/$hosted/agent-out/**)\""
+echo '{"verdict":"approve"}' > "$rt/agent-out/review-verdict.json"
+outdir "$rt" > /dev/null
+expect "an earlier job's report is gone" test ! -e "$rt/agent-out/review-verdict.json"
+mkdir -p "$P/victim"; echo keep > "$P/victim/keep"; rm -rf "$rt/agent-out"; ln -s "$P/victim" "$rt/agent-out"
+outdir "$rt" > /dev/null
+expect "a planted symlink is replaced by a real directory, its target untouched" \
+  bash -c '[ -d "$1" ] && [ ! -L "$1" ] && [ "$(cat "$2")" = keep ]' _ "$rt/agent-out" "$P/victim/keep"
+mkdir -p "$P/real-temp"; ln -s "$P/real-temp" "$P/link-temp"
+expect "a symlinked RUNNER_TEMP gets a rule for both spellings" \
+  test "$(outdir "$P/link-temp")" = "\"Edit(/$P/link-temp/agent-out/**)\" \"Edit(/$P/real-temp/agent-out/**)\""
+for r in "$P/link-temp/agent-out/a.json" "$P/real-temp/agent-out/a.json"; do
+  outdir "$P/link-temp" "$r" > /dev/null; rc=$?
+  expect "a report at ${r#"$P"/} is accepted" test "$rc" = 0
 done
+for r in "$rt/agent-out/a.json" "$rt/agent-out/sub/a.json"; do
+  outdir "$rt" "$r" > /dev/null; rc=$?
+  expect "a report at ${r#"$P"/} is accepted" test "$rc" = 0
+done
+for r in "$rt/a.json" "$rt/agent-settings.json" "$rt/agent-out-x/a.json" "$rt/agent-out/../agent-settings.json" \
+         "$rt/agent-out/./a" "$rt/agent-out/" "$rt/agent-out" "$WORK/ws/a.json" 'review.json' \
+         "$rt/agent-out/*.md" "$rt/agent-out/a)b" "$rt/agent-out/a\"b" "$rt/agent-out/[ab]"; do
+  outdir "$rt" "$r" > /dev/null; rc=$?
+  expect "a report at ${r#"$P"/} is refused, and fails the step" \
+    bash -c '[ "$1" != 0 ] && grep -q "Agent report path refused" "$2" && ! grep -q "^rules=" "$3"' _ "$rc" "$WORK/log" "$WORK/out"
+done
+outdir "$P/with space" > /dev/null; rc=$?
+expect "a RUNNER_TEMP no rule can name warns and runs without one" \
+  bash -c '[ "$1" = 0 ] && grep -q "::warning title=Agent output directory refused" "$2" && grep -qx "rules=" "$3"' _ "$rc" "$WORK/log" "$WORK/out"
+outdir "$P/with space" "$P/with space/agent-out/a.json" > /dev/null; rc=$?
+expect "but fails when a report has to be written there" \
+  bash -c '[ "$1" != 0 ] && grep -q "::error title=Agent output directory refused" "$2"' _ "$rc" "$WORK/log"
+rules=$(outdir "$rt" '' "$rt/x.md")
+expect "write-files only warns that it is deprecated" \
+  bash -c '[ "$1" = "\"Edit(/$2/agent-out/**)\"" ] && grep -q "::warning title=write-files is deprecated" "$3"' _ "$rules" "$rt" "$WORK/log"
+
+# The report step replaces a symlink the agent left, never writes through it.
+echo 'not json' > "$WORK/victim.json"; rm -f "$WORK/deps-verdict.json"; ln -s "$WORK/victim.json" "$WORK/deps-verdict.json"
+( cd "$WORK" && env -i PATH="$PATH" HOME="$WORK" FILE="$WORK/deps-verdict.json" VALID='.verdict' \
+    FALLBACK='{"verdict": "needs-manual"}' WHY=x GITHUB_OUTPUT="$WORK/out" bash "$WORK/report.sh" ) > "$WORK/log" 2>&1
+expect "a symlinked report is replaced by the fallback, its target untouched" \
+  bash -c '[ ! -L "$1" ] && [ "$(jq -r .verdict "$1")" = needs-manual ] && [ "$(cat "$2")" = "not json" ]' _ "$WORK/deps-verdict.json" "$WORK/victim.json"
 
 # 8d2. agent-env.sh: the org's plugins on top of the caller's, and env for the agent alone.
 # agent_env [ENV=value ...]: runs it, outputs in $WORK/out, log in $WORK/log.
@@ -416,6 +462,7 @@ expect "nothing set at all gives empty lists" test -z "$(multi_out plugins)$(mul
 agent_env AGENT_ENV=$'# a comment\nTOOL_RUNTIME=github-actions\nTOOL_EMAIL=a@b.c\nTOOL_TOKEN=plain' AGENT_ENV_SECRET=$'TOOL_TOKEN=s3cret\r'
 expect "env lines become the agent's settings file, the secret's line winning without its CR" test "$(jq -c .env "$WORK/rt/agent-settings.json")" = '{"TOOL_RUNTIME":"github-actions","TOOL_EMAIL":"a@b.c","TOOL_TOKEN":"s3cret"}'
 expect "and its value is masked" grep -qx '::add-mask::s3cret' "$WORK/log"
+expect "the settings file sits beside agent-out, outside the agent's rule" grep -qx "settings=$WORK/rt/agent-settings.json" "$WORK/out"
 expect "a plain value is not masked" bash -c '! grep -q "add-mask::github-actions" "$1"' _ "$WORK/log"
 expect "the log names keys, never values" bash -c 'grep -q "agent env: TOOL_EMAIL TOOL_RUNTIME TOOL_TOKEN" "$1" && ! grep -q "s3cret$" <(grep -v add-mask "$1")' _ "$WORK/log"
 expect "the file is readable by the runner user only" test "$(stat -c %a "$WORK/rt/agent-settings.json" 2>/dev/null || stat -f %Lp "$WORK/rt/agent-settings.json")" = 600

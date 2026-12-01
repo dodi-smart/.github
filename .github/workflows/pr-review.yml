@@ -345,7 +345,7 @@ jobs:
 
                 Four rules for this run, which override the command above wherever they disagree with it.
 
-                Write your verdict to ${{ runner.temp }}/review-body.md before you finish. Write it on
+                Write your verdict to ${{ runner.temp }}/agent-out/review-body.md before you finish. Write it on
                 every path: when you found issues, when you found none, and when you decided this pull
                 request did not need reviewing and stopped early. In that last case say so and say why,
                 because that is a real answer and silence is not. A later step posts that file to the
@@ -374,7 +374,7 @@ jobs:
                 input validation.
                 Pre-existing problems on untouched lines stay out unless the change makes them worse.
 
-                Also write ${{ runner.temp }}/review-verdict.json, on every path, as exactly:
+                Also write ${{ runner.temp }}/agent-out/review-verdict.json, on every path, as exactly:
                   {"verdict": "approve" | "changes", "blocking": [{"path": "<file>", "line": <n>, "summary": "<one line>"}]}
                 `blocking` lists only findings that must be fixed before merging, the ones you would
                 not merge with. `approve` means you would merge as it is, and its `blocking` is
@@ -396,11 +396,11 @@ jobs:
                 check that the upstream release notes really require that version, and say which note.
                 Run the repo's checks only when you cannot judge a change by reading it.
 
-                Write ${{ runner.temp }}/review-body.md, the comment: one line saying merge or fix first,
+                Write ${{ runner.temp }}/agent-out/review-body.md, the comment: one line saying merge or fix first,
                 then one line per finding, path:line first, then what breaks and the fix. At most 120 words.
                 Do not open it with a heading.
 
-                Write ${{ runner.temp }}/review-verdict.json as exactly:
+                Write ${{ runner.temp }}/agent-out/review-verdict.json as exactly:
                   {"verdict": "approve" | "changes", "blocking": [{"path": "<file>", "line": <n>, "summary": "<one line>"}]}
                 `blocking` lists only what must be fixed before merging. `approve` has an empty list.
 
@@ -426,9 +426,7 @@ jobs:
             actions: read
           plugin-marketplaces: ${{ needs.gate.outputs.mode != 'scoped' && 'https://github.com/anthropics/claude-code.git' || '' }}
           plugins: ${{ needs.gate.outputs.mode != 'scoped' && 'code-review@claude-code-plugins' || '' }}
-          report-file:     ${{ runner.temp }}/review-verdict.json
-          # Written outside the checkout; see run-agent's header.
-          write-files:     ${{ runner.temp }}/review-body.md
+          report-file:     ${{ runner.temp }}/agent-out/review-verdict.json
           report-valid:    '(.verdict | IN("approve", "changes")) and ((.blocking // []) | type == "array")'
           report-fallback: '{"verdict": "changes", "blocking": []}'
           # The org default plus the inline-comment tool. Variadic, space
@@ -498,7 +496,7 @@ jobs:
           RUN:    ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          body="$RUNNER_TEMP/review-body.md"
+          body="$RUNNER_TEMP/agent-out/review-body.md"
 
           # Fallback: the agent finished (run-agent handed back an execution
           # file) but never wrote the verdict file. Its final message is still
@@ -561,7 +559,7 @@ jobs:
       - id: decide
         if: always() && steps.agent.outcome != 'cancelled'
         env:
-          RAW:   ${{ runner.temp }}/review-verdict.json
+          RAW:   ${{ runner.temp }}/agent-out/review-verdict.json
           OUT:   ${{ runner.temp }}/review-verdict/review-verdict.json
           SHA:   ${{ github.event.pull_request.head.sha }}
           MODE:  ${{ needs.gate.outputs.mode }}
@@ -647,7 +645,7 @@ jobs:
           if [ -z "$RAN" ]; then
             echo "::error title=The agent never ran::claude-code-action skipped itself and reported success. It does that when a pull request changes a workflow file, which must match the default branch byte for byte. Nothing here can be reviewed until the change lands on the default branch."
           else
-            echo "::error title=The agent wrote no review::The agent ran but left ${RUNNER_TEMP}/review-body.md missing or empty. The prompt asks for that file on every path, including when the agent decides the pull request needs no review. Check that the prompt still asks for it and that it still names the same path the verdict step reads."
+            echo "::error title=The agent wrote no review::The agent ran but left ${RUNNER_TEMP}/agent-out/review-body.md missing or empty. The prompt asks for that file on every path, including when the agent decides the pull request needs no review. Check that the prompt still asks for it and that it still names the same path the verdict step reads."
           fi
           exit 1
 

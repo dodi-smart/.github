@@ -422,7 +422,14 @@ jobs:
           fixes=$(git log --format='%h %s%x09%(trailers:key=Deps-Verify-Round,valueonly,separator=)' \
                     "origin/$BASE_REF..HEAD" | awk -F'\t' '$2 != "" { print $1 }')
           rounds=$(printf '%s' "$fixes" | grep -c . || true)
+          # Generated files pr-iterate's `update-deps` took from the base when
+          # they conflicted, named on its merge commit: the agent regenerates them.
+          # Only those since the last fix round: an earlier round regenerated the rest.
+          regen=$(git log --format='%(trailers:key=Deps-Verify-Round,valueonly,separator=)%x09%(trailers:key=Deps-Verify-Regenerate,valueonly,separator=%x1f)' \
+                    "origin/$BASE_REF..HEAD" | awk -F'\t' '$1 != "" { exit } { print $2 }' | tr '\037' '\n' \
+                    | sed '/^$/d' | sort -u | paste -sd ' ' -)
           {
+            echo "regenerate=$regen"
             echo "fix-rounds=$rounds"
             echo "base-sha=$(git rev-parse HEAD)"
             echo "fixes<<EOF_FIXES"
@@ -446,10 +453,12 @@ jobs:
           case "$ACTOR" in
             *'[bot]')
               author=$(git log -1 --format='%ae' HEAD)
-              round=$(git log -1 --format='%(trailers:key=Deps-Verify-Round,valueonly,separator=)' HEAD)
+              # A fix round, or pr-iterate's merge of the base into a fixed
+              # PR gone stale (Deps-Verify-Update): both are the fix identity's.
+              round=$(git log -1 --format='%(trailers:key=Deps-Verify-Round,valueonly,separator=)%(trailers:key=Deps-Verify-Update,valueonly,separator=)' HEAD)
               if [ "$author" = "$FIX_EMAIL" ] && [ -n "$round" ]; then
                 extra=",$ACTOR"
-                echo "re-verifying fix round $round, pushed by $ACTOR"
+                echo "re-verifying round $round, pushed by $ACTOR"
               fi
               ;;
           esac
@@ -605,6 +614,15 @@ jobs:
             - A fix can be pushed here: ${{ steps.renovate.outputs.fix-push == 'true' && 'yes' || format('no. {0}', steps.renovate.outputs.why) }}
             - Fix commits already on this branch:
               ${{ steps.facts.outputs.fixes }}
+            - Generated files a merge of the base reset to the base's version: ${{ steps.facts.outputs.regenerate || 'none' }}.
+              When this list is not `none` and the update changes their output,
+              regenerate them with the repo's own command (never by hand) and
+              commit the result as your fix.
+            - Gate files (CI workflows, lint, format, test-runner, coverage or
+              hook config) are never pushed. Commit a change to one only when
+              the update's notes ask for it, in its own commit: it is held back
+              and shown to a person as a suggested patch, while the rest of
+              your round is pushed. Never rely on it to turn the build green.
 
             Nothing is installed. Run a command only when you need to: to
             reproduce a failure you are fixing, or to prove a fix. On a green
@@ -752,6 +770,11 @@ jobs:
           lock:           ${{ steps.setup.outputs.lock }}
           lockfiles:      ${{ steps.setup.outputs.lockfiles }}
           env-file:       ${{ steps.setup.outputs.env-file }}
+          # A round whose only guard findings are gate files (a lint config
+          # migrated for the update's deprecation) pushes the code and holds
+          # those files back as a patch for a person, which publish shows. A
+          # gate file is still never pushed; a weakened test still refuses all.
+          hold-gate-files: 'true'
           client-id:      ${{ secrets.GH_APP_CLIENT_ID }}
           private-key:    ${{ secrets.GH_APP_PRIVATE_KEY }}
 
@@ -776,9 +799,17 @@ jobs:
       #
       # Skipped when this run pushed: the push starts a new run on the new head,
       # and that run's verdict is the one that counts.
+      #
+      # The one exception is a round that pushed and also held gate files: the
+      # comment then shows the held patch at once, with no label and no intent
+      # hash (so the next run is not skipped), and the next run carries the
+      # patch forward for as long as it still applies to the branch.
       - id: publish
-        if: ${{ !cancelled() && steps.open.outputs.found == 'true' && steps.push.outputs.pushed != 'true' }}
+        if: ${{ !cancelled() && steps.open.outputs.found == 'true' && (steps.push.outputs.pushed != 'true' || steps.push.outputs.held != '') }}
         env:
+          PUSHED:   ${{ steps.push.outputs.pushed }}
+          HELD:     ${{ steps.push.outputs.held }}
+          HELD_PATCH: ${{ steps.push.outputs.held-patch }}
           # `result` is empty when a step before it failed. The gate's verdict is
           # the same string in ci mode, so it stands in; both empty means unknown.
           VERDICT:  ${{ steps.result.outputs.verdict || needs.gate.outputs.verdict }}
@@ -805,11 +836,55 @@ jobs:
           fi
           [ -s "$MD" ] || printf 'Build: %s. No package table, because the agent wrote no report.\n' "\`${VERDICT:-unknown}\`" > "$MD"
 
+          # Gate files a round held back (push-round hold-gate-files), as a
+          # suggested patch between two markers. A run that held nothing keeps
+          # the previous comment's block while its patch still applies here;
+          # once a person applied it, or the branch moved past it, it goes.
+          HELD_BLOCK="$COMMENT.held"
+          : > "$HELD_BLOCK"
+          if [ -n "${HELD:-}" ] && [ -s "${HELD_PATCH:-}" ]; then
+            {
+              printf '\n<!-- deps-verify:held -->\n'
+              printf '**Held for a person:** this change to gate files (%s) was not pushed, because a fix round never edits what judges it. The rest of the round was. Apply it by hand if you want it.\n\n' "$HELD"
+              printf '<details><summary>Suggested patch</summary>\n\n````diff\n'
+              head -c 30000 "$HELD_PATCH" | awk 1; printf '````\n'
+              if [ "$(wc -c < "$HELD_PATCH")" -gt 30000 ]; then
+                printf '\n(truncated; the full patch is in the run log)\n'
+                { echo "::group::Held gate-file patch"; cat "$HELD_PATCH"; echo "::endgroup::"; } >&2
+              fi
+              printf '\n</details>\n<!-- /deps-verify:held -->\n'
+            } > "$HELD_BLOCK"
+          else
+            # The sticky comment's own marker and bot filter (actions/sticky-comment).
+            prev=$(gh api --paginate "/repos/$REPO/issues/$PR/comments?per_page=100" 2>/dev/null \
+                     | jq -rs '[.[][] | select((.body // "") | contains("<!-- dodi-sticky: deps-verify -->")) | select(.user.type == "Bot")] | (first | .body) // empty' || true)
+            block=$(printf '%s\n' "$prev" | sed -n '/^<!-- deps-verify:held -->$/,/^<!-- \/deps-verify:held -->$/p')
+            # shellcheck disable=SC2016  # the backticks are the markdown fence, not a substitution
+            patch=$(printf '%s\n' "$block" | sed -n '/^````diff$/,/^````$/p' | sed '1d;$d')
+            if [ -n "$patch" ] && ! grep -q '^(truncated' <<<"$block" && printf '%s\n' "$patch" | git apply --check - 2>/dev/null; then
+              printf '\n%s\n' "$block" > "$HELD_BLOCK"
+              HELD=carried
+            fi
+          fi
+
+          # A round that pushed: say what was held now, and leave the verdict
+          # and the label to the run its push starts.
+          if [ "${PUSHED:-}" = true ]; then
+            {
+              printf '**Fix round pushed.** The new head is verified next; its result replaces this comment.\n'
+              cat "$HELD_BLOCK"
+            } > "$COMMENT"
+            exit 0
+          fi
+
           # The job's facts decide; the agent's word only counts when they agree.
+          # A fix that is only held gate files is a suggestion, not a missing fix:
+          # what decides is whether the build is still red without it.
           if   [ "$VERDICT" != green ] || [ "$missing" = true ]; then label=needs-manual
           elif [ "$agent" = needs-manual ]; then label=needs-manual
           elif [ "$ROUNDS" -gt 0 ];         then label=fixed          # green, with fix commits on the branch
-          elif [ "$agent" = fixed ];        then label=needs-manual   # a fix that never reached the branch
+          elif [ "$agent" = fixed ] && ! { [ -n "${HELD:-}" ] && [ "$HELD" != carried ] && [ -z "${REFUSED:-}" ]; }; then
+            label=needs-manual   # a fix that never reached the branch, unless all it had was gate files this run held
           else                                   label=verified
           fi
 
@@ -817,6 +892,7 @@ jobs:
             printf '**deps:%s** %s\n\n' "$label" "$reason"
             cat "$MD"
             [ -z "${REFUSED:-}" ] || printf '\nA fix was prepared but not pushed: %s.\n' "$REFUSED"
+            cat "$HELD_BLOCK"
           } > "$COMMENT"
           [ -z "$INTENT" ] || printf '\n<!-- deps-intent: %s -->\n' "$INTENT" >> "$COMMENT"
 

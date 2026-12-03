@@ -63,6 +63,14 @@ on:
       timeout-minutes:
         type: number
         default: 45
+      # Merges of the base into one stale deps:fixed dependency PR (update-deps)
+      # before it is handed to Renovate. A busy base can need several; each is
+      # counted by its Deps-Verify-Update trailer, never as a fix round. 0
+      # turns update-deps off: stale dependency PRs then wait for Renovate's
+      # own rebase in its schedule window, as before.
+      max-dependency-updates:
+        type: number
+        default: 5
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: { required: true }
       GH_APP_CLIENT_ID:        { required: false }
@@ -116,6 +124,8 @@ jobs:
       signals:  ${{ steps.decide.outputs.signals }}
       run-id:   ${{ steps.decide.outputs.run-id }}
       runner:   ${{ steps.pick.outputs.runner }}
+      # The deps:fixed dependency PRs gone stale, for update-deps (sweep only).
+      deps-stale: ${{ steps.sweep.outputs.deps }}
     steps:
       - uses: dodi-smart/.github/actions/runner-report@v1
         with:
@@ -202,6 +212,8 @@ jobs:
         uses: dodi-smart/.github/actions/factory@v1
         with:
           command: sweep
+        env:
+          MAX_DEPENDENCY_UPDATES: ${{ inputs.max-dependency-updates }}
 
       # Labels and ready go through the App so the events they cause start
       # workflows; GITHUB_TOKEN's do not. Marking a PR ready needs contents
@@ -441,6 +453,100 @@ jobs:
         with:
           number: ${{ needs.gate.outputs.number }}
           label:  agent:iterate
+
+  # A dependency PR deps-verify already fixed (`deps:fixed`) that went stale:
+  # `dirty` or `behind` its base, listed by the sweep. Nothing else updates it.
+  # It gets no PR Checks while it conflicts, so neither deps-verify nor
+  # deps-automerge runs; `decide` never takes a dependency PR; and Renovate
+  # rebases outside its schedule only when asked, and not at all once anyone
+  # else has committed. A rebuild by Renovate would also drop the fix round.
+  #
+  # So the base is merged in as ONE merge round, the same push-round merge mode
+  # the `update` job uses, under the fix identity Renovate ignores and with
+  # its own trailer (Deps-Verify-Update), which never counts against
+  # deps-verify's two fix rounds. A conflict only in generated files takes the
+  # base's version and names them on the merge commit; the deps-verify run the
+  # push starts regenerates them. Any other conflict, or a refused push, ticks
+  # Renovate's rebase box (actions/factory deps-handoff). No agent runs here.
+  update-deps:
+    needs: [gate]
+    if: inputs.max-dependency-updates > 0 && needs.gate.outputs.deps-stale != '' && needs.gate.outputs.deps-stale != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        pr: ${{ fromJSON(needs.gate.outputs.deps-stale) }}
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      # deps-verify's fix identity, which the shared Renovate preset lists in
+      # gitIgnoredAuthors and merge-gate's `deps` policy accepts as an author.
+      FIX_NAME:  github-actions[bot]
+      FIX_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+
+      # The head the sweep read, by SHA: push-round refuses if the branch has
+      # moved since. Full history and no blob filter, because a merge reads blobs.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.pr.head-sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - run: |
+          git config user.name  "$FIX_NAME"
+          git config user.email "$FIX_EMAIL"
+
+      - id: merge
+        uses: dodi-smart/.github/actions/factory@v1
+        with:
+          command:  deps-merge
+          base-ref: ${{ matrix.pr.base-ref }}
+
+      # Only this step pushes. The resolution of a generated file keeps the
+      # base's version, so it changes nothing push-round counts as the round's.
+      - id: push
+        if: steps.merge.outputs.refused == ''
+        uses: dodi-smart/.github/actions/push-round@v1
+        with:
+          merge:        'true'
+          base-sha:     ${{ steps.merge.outputs.base-sha }}
+          head-ref:     ${{ matrix.pr.head-ref }}
+          rounds:       ${{ steps.merge.outputs.rounds }}
+          max-rounds:   ${{ inputs.max-dependency-updates }}
+          trailer-key:  Deps-Verify-Update
+          author-name:  ${{ env.FIX_NAME }}
+          author-email: ${{ env.FIX_EMAIL }}
+          agent-emails: ${{ env.FIX_EMAIL }}
+          refuse-paths: ${{ steps.merge.outputs.refuse-paths }}
+          client-id:    ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key:  ${{ secrets.GH_APP_PRIVATE_KEY }}
+
+      # A branch that moved since the sweep read it was pushed by deps-verify or
+      # Renovate: the next sweep reads it again, and a tick would drop that push.
+      - id: handoff-token
+        if: ${{ always() && (steps.merge.outputs.refused != '' || (steps.push.outputs.refused != '' && !startsWith(steps.push.outputs.refused, 'the branch moved'))) }}
+        uses: dodi-smart/.github/actions/app-token@v1
+        with:
+          client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permissions: pull-requests:write
+
+      # A PR body edit and a comment, both as the App: Renovate acts on its
+      # box, and a GITHUB_TOKEN edit would start nothing anyway.
+      - if: ${{ always() && steps.handoff-token.outcome != 'skipped' }}
+        uses: dodi-smart/.github/actions/factory@v1
+        with:
+          command: deps-handoff
+          pr:      ${{ matrix.pr.number }}
+          args:    ${{ steps.merge.outputs.refused || steps.push.outputs.refused }}
+          token:   ${{ steps.handoff-token.outputs.token || github.token }}
 
   # One fix round. The agent commits; the push step writes the round and
   # refuses a holdout edit, a stranger's commit, the cap, or a moved branch.

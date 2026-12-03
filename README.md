@@ -71,7 +71,7 @@ caller keeps working.
 | `issue-triage.yml` | issue opened or reopened, `agent:triage`, `@claude triage`, manual dispatch with `issue-number`, a plain comment on an issue in `Needs info` | Classifies, sets fields, then plans or asks blocking questions with a draft message for a person to send. The answer, commented on the issue, runs it again. On an Epic or an Initiative the plan proposes child issues in a ```` ```children ```` block |
 | `issue-decompose.yml` | `agent:decompose`, applied by a person | Creates the children triage proposed on an Epic or an Initiative as sub-issues, with a script, not an agent. Nothing is created when one entry is bad. The rules are in `actions/decompose/decompose.sh` |
 | `issue-implement.yml` | `agent:implement`, `@claude implement` | Holdout tests from the plan's acceptance criteria, then code. A step pushes one commit to `feat\|fix\|chore/<n>-<slug>` and opens a draft PR. Requires a plan. |
-| `pr-iterate.yml` | `agent:iterate`, PR Checks completed, the review verdict status | The agent fix loop: up to 3 fix rounds on red checks or a `changes` verdict, and none once the issue's agent spend reaches `max-cost-usd` (default 20 USD, read from the `Agent run` notices), then ready for review, then a squash merge (the repo must allow squash merges) when the issue is `Autonomous` with Risk and Effort `Low`. A PR that conflicts with its base gets the base merged in, or goes to a person with the conflicted files; the caller should add a `schedule:` trigger for the sweep that finds them. Every push, ready and merge is a step, not the agent. A Renovate or Dependabot PR stops, label or not: deps-verify owns it |
+| `pr-iterate.yml` | `agent:iterate`, PR Checks completed, the review verdict status | The agent fix loop: up to 3 fix rounds on red checks or a `changes` verdict, and none once the issue's agent spend reaches `max-cost-usd` (default 20 USD, read from the `Agent run` notices), then ready for review, then a squash merge (the repo must allow squash merges) when the issue is `Autonomous` with Risk and Effort `Low`. A PR that conflicts with its base gets the base merged in, or goes to a person with the conflicted files; the caller should add a `schedule:` trigger for the sweep that finds them. Every push, ready and merge is a step, not the agent. A Renovate or Dependabot PR stops, label or not: deps-verify owns it. The one exception is the sweep: a `deps:fixed` dependency PR that is `dirty` or `behind` its base gets the base merged in (`update-deps`, as deps-verify's fix identity, at most `max-dependency-updates` times, default 5, `0` turns it off), a conflict only in generated files taken from the base and left to deps-verify to regenerate, and any other conflict handed back to Renovate by ticking its rebase box |
 | `judge.yml` | `agent:judge`, a review by `dodi-judge[bot]`, a schedule | The independent judge (another model family, Grok Bot acting as the review-only `dodi-judge` App): marks `judge / verdict` pending, posts the judge's verdict on the head with the org App, and times out unanswered requests. On the merge tier, every issue type but Chore needs its approval to land (DODI-00070). See [Judge verdict](#judge-verdict) |
 | `dispatch.yml` | PR closed, review submitted, issue unlabeled or edited, a schedule | The deterministic dispatcher: applies `agent:implement`, as the org App, to the highest-Priority issue that is `Plan ready` and `Autonomous`, while open agent PRs are under a WIP cap and their review wait is under a ceiling. No agent runs. Off unless `FACTORY_DISPATCH` is `true`. See [Dispatch](#dispatch) |
 | `claude-assist.yml` | `@claude <anything else>` | The general assistant |
@@ -2007,6 +2007,14 @@ The rules on fixes:
   workflow or lint, test or CI config to get green. push-round's guard refuses
   that round, as it refuses it in every agent lane, and the PR ends
   `needs-manual`.
+- A round whose only problem is a gate file is not thrown away. The update's
+  notes often ask for a config migration (a renamed lint rule, a deprecated
+  option) beside the code fix. push-round (`hold-gate-files`) pushes the code
+  and holds the gate files back: the comment shows their diff as a suggested
+  patch for a person, and keeps showing it while it still applies to the branch.
+  The label follows the build without it, so the PR is `needs-manual` only when
+  what was pushed is still red. A round that also weakens a test is refused
+  whole, as before.
 - The commits carry the author the preset lists under `gitIgnoredAuthors`, so
   Renovate still owns the branch. If Renovate rebases and drops the fix, the next
   run makes it again.
@@ -2017,7 +2025,11 @@ The rules on fixes:
   Renovate config is not held back.
 - The push starts PR Checks on the fix, whose completion re-verifies the PR.
   That run's actor is the App that pushed, and the agent accepts it only when
-  the head commit is a fix round of this job.
+  the head commit is a fix round of this job, or `pr-iterate`'s merge of the
+  base into it.
+- A fixed PR that goes stale is brought up to date by `pr-iterate`'s sweep (see
+  below), never left `dirty`. Renovate cannot do it: with the shared preset it
+  rebases outside its schedule only when asked, and a rebuild drops the fix.
 
 A red build is `needs-manual` even when the agent finds the cause was already on
 the base branch. The comment says so in one line.

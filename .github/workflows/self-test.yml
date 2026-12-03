@@ -379,6 +379,49 @@ jobs:
                   bad.append('pr-iterate update must push only through push-round with merge: true')
               if any(re.search(r'\bgit\s+push\b', str(x.get('run', ''))) for x in steps):
                   bad.append('pr-iterate update pushes outside push-round')
+          # A stale deps:fixed dependency PR is merged into the same way, as the
+          # fix identity, under its own trailer, and never by a second push path.
+          ud = wf['jobs'].get('update-deps')
+          if not ud:
+              bad.append('pr-iterate has no update-deps job')
+          else:
+              if (ud.get('permissions') or {}).get('contents') == 'write':
+                  bad.append('pr-iterate update-deps holds contents write; its push goes through push-round')
+              if ud.get('needs') != ['gate'] or 'deps-stale' not in str(ud.get('if', '')):
+                  bad.append('pr-iterate update-deps must need the gate and run only on the sweep\'s deps-stale list')
+              # A caller opts out with max-dependency-updates: 0, and nothing a
+              # caller does not pass changes its default.
+              if 'inputs.max-dependency-updates > 0' not in str(ud.get('if', '')):
+                  bad.append('pr-iterate update-deps must stay off when max-dependency-updates is 0')
+              mdu = (wf.get('on') or wf.get(True) or {}).get('workflow_call', {}).get('inputs', {}).get('max-dependency-updates', {})
+              if mdu.get('default') != 5 or mdu.get('required'):
+                  bad.append('pr-iterate max-dependency-updates must stay optional with default 5')
+              steps = ud.get('steps') or []
+              co = [x for x in steps if 'actions/checkout@' in str(x.get('uses', ''))]
+              if not co or not checkout_ok(co[0]):
+                  bad.append('pr-iterate update-deps checks out with persisted credentials')
+              push = [x for x in steps if 'actions/push-round@' in str(x.get('uses', ''))]
+              w = (push[0].get('with') or {}) if len(push) == 1 else {}
+              if str(w.get('merge')) != 'true' or w.get('trailer-key') != 'Deps-Verify-Update':
+                  bad.append('pr-iterate update-deps must push only through push-round with merge: true and its own Deps-Verify-Update trailer')
+              if '41898282+github-actions[bot]' not in str(ud.get('env', {}).get('FIX_EMAIL', '')):
+                  bad.append('pr-iterate update-deps must commit as the fix identity Renovate ignores')
+              if any(re.search(r'\bgit\s+push\b', str(x.get('run', ''))) for x in steps):
+                  bad.append('pr-iterate update-deps pushes outside push-round')
+          # Gate files are held only by deps-verify: push-round's default keeps
+          # refusing them, so pr-iterate's fix rounds are unchanged.
+          pr_in = yaml.safe_load(open('actions/push-round/action.yml')).get('inputs') or {}
+          if str((pr_in.get('hold-gate-files') or {}).get('default')) != 'false':
+              bad.append('push-round hold-gate-files must default to false')
+          dv_push = []
+          for j in (yaml.safe_load(open('.github/workflows/deps-verify.yml'))['jobs'] or {}).values():
+              dv_push += [x for x in (j.get('steps') or []) if 'actions/push-round@' in str(x.get('uses', ''))]
+          if not dv_push or any(str((x.get('with') or {}).get('hold-gate-files')) != 'true' for x in dv_push):
+              bad.append('deps-verify must push with hold-gate-files: true')
+          for name, j in wf['jobs'].items():
+              for x in (j.get('steps') or []):
+                  if 'actions/push-round@' in str(x.get('uses', '')) and 'hold-gate-files' in (x.get('with') or {}):
+                      bad.append(f'pr-iterate {name} must not hold gate files; a factory round refuses them')
           gate = wf['jobs']['gate']
           agate = [x for x in gate['steps'] if 'agent-gate@' in str(x.get('uses', ''))][0]
           events = str((agate.get('with') or {}).get('events', '')).split()
@@ -413,6 +456,12 @@ jobs:
               bad.append('merge-gate must squash a factory PR')
           if not method('*', '--rebase', ('--squash',)):
               bad.append('merge-gate must keep rebasing a dependency PR')
+          # Unless it holds a merge of the base (pr-iterate's update-deps): a
+          # rebase would replay its commits without the resolution and fail.
+          if not method('deps-merged', '--squash', ('--rebase', '--merge')):
+              bad.append('merge-gate must squash a dependency PR that holds a merge of the base')
+          if 'arm=deps-merged' not in run or 'case "$arm" in' not in run:
+              bad.append('merge-gate picks the deps-merged arm only from the PR commits\' parents')
           # A back-merge keeps the release commit and its tag reachable from the
           # default branch, so it is a merge commit: never squashed, never rebased.
           if not method('backmerge', '--merge', ('--squash', '--rebase')):

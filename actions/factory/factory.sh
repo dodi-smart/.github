@@ -12,7 +12,12 @@
 #   factory.sh holdout  (BASE_SHA, ISSUE)       -> refuse-paths for a fix round,
 #                                                  merge-refuse-paths for a merge round
 #   factory.sh decide   (env, see decide())     -> action and the facts behind it
-#   factory.sh sweep    (REPO)                  -> dirty=<numbers of agent PRs that conflict>
+#   factory.sh sweep    (REPO)                  -> dirty=<numbers of agent PRs that conflict>,
+#                                                  deps=<JSON of fixed dependency PRs gone stale>
+#   factory.sh generated < PATHS                -> the paths a dependency update may take from the base
+#   factory.sh deps-merge (BASE_REF)             -> base-sha, rounds, regenerate, refused: merge the base
+#                                                  into a stale dependency PR's checkout
+#   factory.sh deps-handoff REASON (REPO, PR)   -> handoff=renovate|person: a stale dependency PR not updated
 #   factory.sh next     (env, see next())       -> action=dispatch|hold, issue, reason
 #   factory.sh pick     < FACTS                 -> next's decision from facts already read
 #   factory.sh closes   < BODY                  -> the issue number a PR body closes, or nothing
@@ -498,7 +503,17 @@ decide() {
 # sweep: the open agent PRs that conflict with their base, as `dirty` numbers.
 # It only lists; the caller relays each one to `decide`.
 #
-# env: REPO, MERGEABLE_WAIT
+# It also lists, as `deps` (a JSON array the update-deps job takes as its
+# matrix), the dependency-bot PRs deps-verify already fixed (`deps:fixed`)
+# that went stale: `dirty` or `behind` their base. Nothing else updates them.
+# A conflicted PR gets no PR Checks, so neither deps-verify nor deps-automerge
+# ever runs for it again; Renovate rebases outside its schedule only when
+# asked, and stops for good once anyone else commits; and `decide` never takes
+# a dependency PR (`skip_reason`). Skipped: a fork, `agent:no-touch`,
+# `deps:needs-manual` (a person has it), and a PR whose Renovate rebase box is
+# already ticked (Renovate is rebuilding it).
+#
+# env: REPO, MERGEABLE_WAIT, MAX_DEPENDENCY_UPDATES (0 lists no deps)
 # Skipped: what `skip_reason` names, the rules `decide` stops on too.
 # ---------------------------------------------------------------------------
 sweep() {
@@ -521,6 +536,138 @@ sweep() {
     done
   fi
   out dirty "$dirty"
+  sweep_deps
+}
+
+sweep_deps() {
+  # max-dependency-updates 0: update-deps is off, so nothing is listed or read.
+  [ "${MAX_DEPENDENCY_UPDATES:-1}" != 0 ] || { out deps '[]'; return 0; }
+  local cand n login json st rc items='' unknown=''
+  local item='{number, "head-ref": .head.ref, "head-sha": .head.sha, "base-ref": .base.ref}'
+  cand=$(gh api --paginate "/repos/$REPO/issues?state=open&labels=deps:fixed&per_page=100" \
+           --jq '.[] | select(.pull_request != null)
+                 | select([.labels[].name] | index("deps:fixed") and (index("deps:needs-manual") or index("agent:no-touch") | not))
+                 | "\(.number) \(.user.login)"' 2>/dev/null || true)
+  while read -r n login; do
+    [ -n "$n" ] || continue
+    [ "$("$HERE/../agent-gate/gate.sh" kind "$login")" = dependency ] || continue
+    json=$(gh api "/repos/$REPO/pulls/$n" 2>/dev/null) || continue
+    [ "$(jq -r '.head.repo.full_name == .base.repo.full_name' <<<"$json")" = true ] || continue
+    # merge-gate's own reading of the box: exit 3 is already ticked.
+    rc=0; "$HERE/../merge-gate/gate.sh" tick >/dev/null 2>&1 <<<"$(jq -r '.body // ""' <<<"$json")" || rc=$?
+    if [ "$rc" = 3 ]; then
+      echo "#$n: Renovate's rebase box is ticked; it rebuilds the branch"; continue
+    fi
+    st=$(jq -r "$MERGEABLE_Q" <<<"$json")
+    [ "$st" != unknown ] || { unknown="${unknown:+$unknown }$n"; continue; }
+    case "$st" in dirty|behind) items+=$(jq -c "$item" <<<"$json")$'\n'; echo "#$n: a fixed dependency PR, $st" ;; esac
+  done <<<"$cand"
+  # One wait for all of them, as sweep does.
+  if [ -n "$unknown" ]; then
+    sleep "${MERGEABLE_WAIT:-5}"
+    for n in $unknown; do
+      json=$(gh api "/repos/$REPO/pulls/$n" 2>/dev/null) || continue
+      st=$(jq -r "$MERGEABLE_Q" <<<"$json")
+      case "$st" in dirty|behind) items+=$(jq -c "$item" <<<"$json")$'\n'; echo "#$n: a fixed dependency PR, $st" ;; esac
+    done
+  fi
+  out deps "$(printf '%s' "$items" | jq -sc .)"
+}
+
+# ---------------------------------------------------------------------------
+# generated < PATHS: the conflicted paths a merge of the base into a dependency
+# PR may resolve by taking the base's version, because the repo regenerates
+# them: marked `linguist-generated` in .gitattributes (read in the checkout),
+# or named as generated (`*.gen.*`, `*.generated.*`, `*_generated.*`, a
+# `generated/` or `__generated__/` directory). Never a lockfile: only the
+# stack's lock command writes one, so a lockfile conflict is Renovate's.
+# ---------------------------------------------------------------------------
+generated() {
+  local p locks
+  locks=$(cat "$HERE/../setup-stack/lockfiles.re")
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    [[ $p =~ $locks ]] && continue
+    if [[ $p =~ (^|/)(generated|__generated__)/|[._-]gen(erated)?\.[A-Za-z0-9]+$ ]] \
+       || [ "$(git check-attr linguist-generated -- "$p" 2>/dev/null | sed 's/^.*: //')" = true ]; then
+      printf '%s\n' "$p"
+    fi
+  done
+}
+
+# ---------------------------------------------------------------------------
+# deps-merge: merge origin/BASE_REF into the dependency PR checked out here, as
+# the identity git is configured with. A conflict only in files `generated`
+# accepts is resolved by taking the base's version of each, and the merge
+# commit names them with a `Deps-Verify-Regenerate:` trailer each, so the
+# deps-verify run its push starts regenerates them with the repo's own command
+# (the update job has no toolchain, and a generated file is the output of
+# code it cannot run). Any other conflict aborts the merge and is `refused`.
+# Writes base-sha (the head before the merge), rounds (Deps-Verify-Update
+# merges already on the branch), refuse-paths (the lockfiles, for
+# push-round) and refused.
+# ---------------------------------------------------------------------------
+deps_merge() {
+  local base="${BASE_REF:?BASE_REF is required}" head conflicted gen others f trailers msg
+  head=$(git rev-parse HEAD)
+  out base-sha "$head"
+  # A resolution never hand-writes a lockfile: the list setup-stack shares.
+  out refuse-paths "$(cat "$HERE/../setup-stack/lockfiles.re")"
+  out rounds "$(git log --format='%(trailers:key=Deps-Verify-Update,valueonly,separator=)' "origin/$base..HEAD" | grep -c . || true)"
+  if git merge --no-edit --no-ff "origin/$base" >/dev/null 2>&1; then
+    echo "merged $base cleanly"; return 0
+  fi
+  conflicted=$(git diff --name-only --diff-filter=U)
+  if [ -z "$conflicted" ]; then
+    git merge --abort 2>/dev/null || true
+    out refused "the merge of $base failed before any conflict"; return 0
+  fi
+  gen=$(generated <<<"$conflicted")
+  others=$(grep -vxF -f <(printf '%s\n' "$gen") <<<"$conflicted" || true)
+  if [ -n "$others" ]; then
+    git merge --abort 2>/dev/null || true
+    out refused "the branch conflicts with $base in files the repo does not regenerate: $(printf '%s' "$others" | paste -sd ' ' - | sed 's/ /, /g')"
+    return 0
+  fi
+  trailers=''
+  while IFS= read -r f; do
+    if git cat-file -e "origin/$base:$f" 2>/dev/null; then
+      git checkout -q --theirs -- "$f"; git add -- "$f"
+    else
+      git rm -q -- "$f"
+    fi
+    trailers="${trailers:+$trailers$'\n'}Deps-Verify-Regenerate: $f"
+  done <<<"$gen"
+  msg=$(sed -n 1p "$(git rev-parse --git-path MERGE_MSG)")
+  git commit -q -m "${msg:-Merge origin/$base}" -m "$trailers"
+  echo "merged $base, taking the base's version of: $(printf '%s' "$gen" | paste -sd ' ' -)"
+}
+
+# ---------------------------------------------------------------------------
+# deps-handoff REASON: a stale dependency PR the update-deps job did not bring
+# up to date (a conflict in a file the repo does not regenerate, or a refused
+# push). Renovate's rebase box is ticked, the same edit merge-gate makes, so
+# Renovate rebuilds the branch from the base; that drops the fix round, and
+# deps-verify verifies and fixes the new head again. Dependabot has no box, so
+# a person is asked. One comment either way. GH_TOKEN must be the org App's.
+# ---------------------------------------------------------------------------
+deps_handoff() {
+  local why="${1:-the branch could not be brought up to date}" body ticked rc=0 msg
+  body=$(gh api "/repos/$REPO/pulls/$PR" --jq '.body // ""' 2>/dev/null) || body=''
+  ticked=$("$HERE/../merge-gate/gate.sh" tick <<<"$body") || rc=$?
+  case "$rc" in
+    0) if jq -n --arg b "$ticked" '{body: $b}' | gh api -X PATCH "/repos/$REPO/pulls/$PR" --input - >/dev/null; then
+         msg="Renovate's rebase box is ticked: it rebuilds the branch from the base, which drops the fix round, and deps-verify verifies and fixes the new head again."
+       else
+         msg="Ticking Renovate's rebase box failed, so a person brings it up to date."
+       fi ;;
+    3) msg="Renovate's rebase box is already ticked; it rebuilds the branch at its next run." ;;
+    *) msg="It has no rebase box to tick, so a person brings it up to date." ;;
+  esac
+  # The reason names branch-chosen paths: never let one open an HTML comment.
+  why=$(printf '%s' "$why" | sed 's/<!--/\&lt;!--/g')
+  gh pr comment "$PR" --repo "$REPO" --body "**Branch not updated:** $why. $msg" >/dev/null \
+    || echo "::warning title=Not told::the hand-off comment on #$PR failed"
 }
 
 # ---------------------------------------------------------------------------
@@ -800,10 +947,13 @@ case "$cmd" in
   blockers) blockers ;;
   link)   link ;;
   sweep)  sweep ;;
+  generated) generated ;;
+  deps-merge) deps_merge ;;
+  deps-handoff) deps_handoff "${1:-}" ;;
   next)   next ;;
   closes) closes_of ;;
   state)  set_state ;;
   pick)   pick ;;
   tally)  tally "${1:-true}" ;;   # test.sh builds pick's spend facts with it
-  *) echo "usage: factory.sh tier|branch|fields|state|push|holdout|decide|sweep|next|pick|tally|closes|blockers|link" >&2; exit 2 ;;
+  *) echo "usage: factory.sh tier|branch|fields|state|push|holdout|decide|sweep|generated|deps-merge|deps-handoff|next|pick|tally|closes|blockers|link" >&2; exit 2 ;;
 esac

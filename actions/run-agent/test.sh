@@ -270,6 +270,31 @@ expect "a missing report names the writes Claude Code refused" test "$(field why
 REPORT=verified DENIED='Write /x/other.md' report
 expect "a refusal beside a valid report changes nothing" grep -qx 'source=agent' "$WORK/out"
 
+# 8a. Gate files push-round held back: shown as a suggested patch, and only a
+# red build makes the PR needs-manual. A round that pushed sets no label.
+printf -- '--- a/biome.json\n+++ b/biome.json\n@@ -1 +1 @@\n-{"a":1}\n+{"a":2}\n' > "$WORK/held.patch"
+pub_held() {  # pub_held VERDICT AGENT PUSHED
+  : > "$WORK/calls"; : > "$WORK/out"
+  echo "{\"verdict\": \"$2\", \"reason\": \"r\"}" > "$WORK/deps-verdict.json"; echo body > "$WORK/deps-verdict.md"
+  ( cd "$WORK" && env -i PATH="$WORK/bin:$PATH" HOME="$WORK" GH_TOKEN=t STUB_CALLS="$WORK/calls" PR_AUTHOR='renovate[bot]' \
+      REPO=o/r PR=7 VERDICT="$1" INTENT='h' ROUNDS=0 REFUSED="${PUB_REFUSED:-}" REPORT_SOURCE=agent AGENT_SKIPPED='' \
+      PUSHED="$3" HELD=biome.json HELD_PATCH="$WORK/held.patch" \
+      JSON="$WORK/deps-verdict.json" MD="$WORK/deps-verdict.md" COMMENT="$WORK/comment.md" APP_TOKEN='' \
+      GITHUB_OUTPUT="$WORK/out" bash "$WORK/publish.sh" ) > "$WORK/log" 2>&1
+}
+pub_held green fixed ''
+expect "held: a green build whose only fix was held is verified, not needs-manual" grep -qF 'labels[]=deps:verified' "$WORK/calls"
+expect "held: the comment carries the patch between its markers" \
+  bash -c 'grep -qx "<!-- deps-verify:held -->" "$1" && grep -qxF "+{\"a\":2}" "$1" && grep -qx "<!-- /deps-verify:held -->" "$1"' _ "$WORK/comment.md"
+pub_held red:build fixed ''
+expect "held: a build still red without it is needs-manual" grep -qF 'labels[]=deps:needs-manual' "$WORK/calls"
+PUB_REFUSED='the branch moved since checkout' pub_held green fixed ''
+expect "held: but a round whose push was refused never reached the branch: needs-manual" grep -qF 'labels[]=deps:needs-manual' "$WORK/calls"
+pub_held red:build fixed true
+expect "held: a round that pushed sets no label" bash -c '! grep -q labels "$1"' _ "$WORK/calls"
+expect "held: but shows the held patch at once" grep -qxF '+{"a":2}' "$WORK/comment.md"
+expect "held: with no intent hash, so the next run is not skipped" bash -c '! grep -q deps-intent "$1"' _ "$WORK/comment.md"
+
 # 8b. Publish words what run-agent wrote, and fails only on a real failure.
 printf '{"verdict":"needs-manual","why":"claude-code-action refuses to run while x.yml differs"}' > "$WORK/mismatch.json"
 pub_fallback() {

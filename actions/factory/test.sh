@@ -266,7 +266,13 @@ if [ -f "$f.1" ]; then
   f="$f.$n"
 fi
 [ -f "$f" ] || exit 1
-jq -r "$jqx" "$f"
+# A `labels=` query keeps the items carrying that label, as GitHub does.
+label=$(printf '%s' "$path" | grep -oE '[?&]labels=[^&]*' | sed 's/^.labels=//' || true)
+if [ -n "$label" ]; then
+  jq --arg l "$label" 'if type == "array" then map(select([(.labels // [])[].name] | index($l))) else . end' "$f" | jq -r "$jqx"
+else
+  jq -r "$jqx" "$f"
+fi
 EOF
 chmod +x "$WORK/bin/gh"
 # `sleep` only records, so a test can count the waits.
@@ -573,7 +579,7 @@ sweep_pr() {  # sweep_pr NUM STATE [LABEL...]: an open PR as the issues list and
 }
 sweep() {
   : > "$WORK/out"; : > "$WORK/sleeps"; rm -f "$WORK"/api/*.n
-  env -i PATH="$WORK/bin:$PATH" HOME="$WORK" STUB_API="$WORK/api" WORK_SLEEPS="$WORK/sleeps" REPO=o/r MERGEABLE_WAIT=0 \
+  env -i PATH="$WORK/bin:$PATH" HOME="$WORK" STUB_API="$WORK/api" WORK_SLEEPS="$WORK/sleeps" REPO=o/r MERGEABLE_WAIT=0 MAX_DEPENDENCY_UPDATES="${MAX_DEPENDENCY_UPDATES:-}" \
     GITHUB_OUTPUT="$WORK/out" bash "$F" sweep > "$WORK/log" 2>&1
   val dirty
 }
@@ -599,6 +605,92 @@ jq '.mergeable_state = "dirty"' "$WORK/api/_repos_o_r_pulls_18" > "$WORK/api/_re
 jq '.mergeable_state = "clean"' "$WORK/api/_repos_o_r_pulls_20" > "$WORK/api/_repos_o_r_pulls_20.2"
 expect "a PR GitHub had not judged yet is read again" test "$(sweep)" = '11 17 18'
 expect "and all of them are waited for once" test "$(wc -l < "$WORK/sleeps" | tr -d ' ')" = 1
+
+# 6b. sweep's second list: dependency PRs deps-verify fixed that went stale.
+# The deps:fixed list is read once; each candidate is read again for its state.
+# The stub ignores the label query, so both sweep lists read the same file.
+deps_pr() {  # deps_pr NUM STATE AUTHOR [LABEL...]
+  local n="$1" st="$2" who="$3" l; shift 3
+  l=$(printf '%s\n' "$@" | jq -R . | jq -sc 'map({name: .})')
+  jq -c --argjson n "$n" --argjson l "$l" --arg who "$who" \
+    '. + [{number: $n, pull_request: {}, labels: $l, user: {login: $who}}]' \
+    "$WORK/api/_repos_o_r_issues" > "$WORK/api/x" && mv "$WORK/api/x" "$WORK/api/_repos_o_r_issues"
+  api "/repos/o/r/pulls/$n" "{\"number\":$n,\"state\":\"open\",\"mergeable_state\":\"$st\",\"body\":\"${BODY:-}\",\"user\":{\"login\":\"$who\"},\"head\":{\"ref\":\"renovate/p$n\",\"sha\":\"s$n\",\"repo\":{\"full_name\":\"${FORK:-o/r}\"}},\"base\":{\"ref\":\"develop\",\"repo\":{\"full_name\":\"o/r\"}}}"
+}
+sweep > /dev/null
+expect "no dependency PRs: an empty list, never nothing" test "$(val deps)" = '[]'
+cp "$WORK/api/_repos_o_r_issues" "$WORK/issues.agent"
+deps_pr 31 dirty 'renovate[bot]' deps:fixed deps:minor
+deps_pr 32 behind 'renovate[bot]' deps:fixed
+deps_pr 33 clean 'renovate[bot]' deps:fixed
+deps_pr 34 dirty 'renovate[bot]' deps:verified
+deps_pr 35 dirty 'renovate[bot]' deps:fixed deps:needs-manual
+deps_pr 36 dirty 'renovate[bot]' deps:fixed agent:no-touch
+deps_pr 37 dirty 'person' deps:fixed
+FORK=someone/r deps_pr 38 dirty 'renovate[bot]' deps:fixed
+BODY='- [x] <!-- rebase-check -->' deps_pr 39 dirty 'renovate[bot]' deps:fixed
+deps_pr 40 unknown 'dependabot[bot]' deps:fixed
+deps_pr 41 unknown 'renovate[bot]' deps:fixed
+jq '.mergeable_state = "unknown"' "$WORK/api/_repos_o_r_pulls_40" > "$WORK/api/_repos_o_r_pulls_40.1"
+jq '.mergeable_state = "behind"' "$WORK/api/_repos_o_r_pulls_40" > "$WORK/api/_repos_o_r_pulls_40.2"
+jq '.mergeable_state = "unknown"' "$WORK/api/_repos_o_r_pulls_41" > "$WORK/api/_repos_o_r_pulls_41.1"
+jq '.mergeable_state = "clean"' "$WORK/api/_repos_o_r_pulls_41" > "$WORK/api/_repos_o_r_pulls_41.2"
+
+sweep > /dev/null
+expect "sweep lists the fixed dependency PRs that are dirty or behind: not clean, unfixed, needs-manual, no-touch, a person's, a fork's, or one Renovate is rebuilding" \
+  test "$(val deps | jq -c 'map(.number)')" = '[31,32,40]'
+expect "each with what the update job checks out and merges" \
+  test "$(val deps | jq -c '.[0]')" = '{"number":31,"head-ref":"renovate/p31","head-sha":"s31","base-ref":"develop"}'
+expect "and the agent PR list is untouched by them" test "$(val dirty)" = '11 17 18'
+expect "unknown dependency PRs share the agent PRs' one wait each sweep" test "$(wc -l < "$WORK/sleeps" | tr -d ' ')" = 2
+: > "$WORK/out"; MAX_DEPENDENCY_UPDATES=0 sweep > /dev/null
+expect "max-dependency-updates 0 lists nothing" test "$(val deps)" = '[]'
+cp "$WORK/issues.agent" "$WORK/api/_repos_o_r_issues"
+
+# 6c. generated: what a dependency update may take from the base.
+G="$WORK/gen"; rm -rf "$G"; git init -q "$G"
+printf 'db/migrations/**/*_snapshot.json linguist-generated=true\n' > "$G/.gitattributes"
+gen() { ( cd "$G" && printf '%s\n' "$@" | bash "$F" generated ) | paste -sd ' ' -; }
+expect "generated: a .gen. file, a generated/ dir, an attribute; never a lockfile or source" \
+  test "$(gen web/src/app-shell.gen.ts src/generated/api.ts db/migrations/pg/0001_snapshot.json types_generated.go \
+               bun.lock package-lock.json src/a.ts src/generator.ts)" = 'web/src/app-shell.gen.ts src/generated/api.ts db/migrations/pg/0001_snapshot.json types_generated.go'
+
+# 6d. deps-merge: the base merged into a stale dependency branch, in real repos.
+D="$WORK/dm"
+dm_repo() {  # a base with app.gen.ts and src/a.ts, a renovate branch with a fix round on it
+  rm -rf "$D" "$D.git"; git init -q --bare -b develop "$D.git"; git clone -q "$D.git" "$D" 2>/dev/null
+  git -C "$D" config user.name 'github-actions[bot]'; git -C "$D" config user.email 'fix@example.com'
+  mkdir -p "$D/src"; printf 'gen 1\n' > "$D/src/app.gen.ts"; printf 'a 1\n' > "$D/src/a.ts"; printf 'lock 1\n' > "$D/bun.lock"
+  git -C "$D" add -A; git -C "$D" commit -q -m init; git -C "$D" push -q origin develop
+  git -C "$D" checkout -q -b renovate/x
+}
+dm_commit() { printf '%s\n' "$2" > "$D/$1"; git -C "$D" add -A; git -C "$D" commit -q -m "c $1"; }
+dm_base() {  # dm_base FILE CONTENT: the base moves
+  git -C "$D" checkout -q develop; dm_commit "$1" "$2"; git -C "$D" push -q origin develop; git -C "$D" checkout -q renovate/x
+}
+dm() { : > "$WORK/out"; ( cd "$D" && env -i PATH="$PATH" HOME="$WORK" GIT_CONFIG_GLOBAL=/dev/null BASE_REF=develop GITHUB_OUTPUT="$WORK/out" bash "$F" deps-merge ) > "$WORK/log" 2>&1; }
+dm_repo; dm_commit src/a.ts 'a fixed'; head=$(git -C "$D" rev-parse HEAD); dm_base src/b.ts 'b'
+dm
+expect "deps-merge: a base that moved cleanly is merged" test "$(git -C "$D" rev-list --parents -n 1 HEAD | awk '{ print NF }')" = 3
+expect "deps-merge: base-sha is the head before it"      test "$(val base-sha)" = "$head"
+expect "deps-merge: nothing refused, nothing to regenerate" bash -c '[ -z "$1" ] && [ -z "$(git -C "$2" log -1 --format=%B | git interpret-trailers --parse)" ]' _ "$(val refused)" "$D"
+dm_repo; dm_commit src/app.gen.ts 'gen branch'; dm_base src/app.gen.ts 'gen base'
+dm
+expect "deps-merge: a conflict only in a generated file is resolved" test "$(git -C "$D" rev-list --parents -n 1 HEAD | awk '{ print NF }')" = 3
+expect "deps-merge: by taking the base's version"         test "$(git -C "$D" show HEAD:src/app.gen.ts)" = 'gen base'
+expect "deps-merge: named on the merge commit for deps-verify to regenerate" \
+  test "$(git -C "$D" log -1 --format=%B | git interpret-trailers --parse)" = 'Deps-Verify-Regenerate: src/app.gen.ts'
+dm_repo; dm_commit src/app.gen.ts 'gen branch'; dm_commit src/a.ts 'a branch'; dm_base src/app.gen.ts 'gen base'; dm_base src/a.ts 'a base'
+head=$(git -C "$D" rev-parse HEAD)
+dm
+expect "deps-merge: a source conflict beside it is refused" \
+  test "$(val refused)" = 'the branch conflicts with develop in files the repo does not regenerate: src/a.ts'
+expect "deps-merge: and the merge is aborted, nothing committed" \
+  bash -c '[ "$(git -C "$1" rev-parse HEAD)" = "$2" ] && [ -z "$(git -C "$1" status --porcelain)" ]' _ "$D" "$head"
+dm_repo; dm_commit bun.lock 'lock branch'; dm_base bun.lock 'lock base'
+dm
+expect "deps-merge: a lockfile conflict is never taken from the base" \
+  test "$(val refused)" = 'the branch conflicts with develop in files the repo does not regenerate: bun.lock'
 
 # 7. The dispatcher. `pick` decides from facts alone; `next` reads them.
 pickf() {  # pickf FACTS -> the decision's lines in $WORK/out

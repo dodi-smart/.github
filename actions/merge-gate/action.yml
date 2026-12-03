@@ -118,7 +118,8 @@ runs:
 
     # Pinned to the commit the decision read: a push since then fails the
     # merge instead of merging what nobody verified. The App is the merge actor
-    # the org rulesets accept. A dependency PR is rebased; an agent PR or a
+    # the org rulesets accept. A dependency PR is rebased (squashed when it
+    # holds a merge of the base, see below); an agent PR or a
     # change request is squashed under the PR's title with its trailers
     # (gate.sh squash-body); a security patch and a standards sync are squashed
     # under the PR's title (for a patch, the `fix:` title target-guard checked,
@@ -145,10 +146,24 @@ runs:
           echo "::warning title=Not merged::GH_APP_CLIENT_ID is not set, and only the org App may merge."
           exit 0
         fi
+        # A dependency PR the fix loop brought up to date (pr-iterate's
+        # update-deps) holds a merge of the base. A rebase merge would replay
+        # its commits without that merge, and a conflict the merge resolved
+        # comes back and fails it, so such a PR is squashed under its title,
+        # with its commits' trailers (the Deps-Verify rounds) kept.
+        # One read of the commits: each line "<parents> <base64 message>".
+        arm="$POLICY" commits=''
         case "$POLICY" in
-          factory|change-request|mirror-sync)
-            body=$(GH_TOKEN="$APP_TOKEN" gh api --paginate "/repos/$REPO/pulls/$PR/commits?per_page=100" --jq '.[].commit.message | @base64' \
-                     | "$ACTION_PATH/gate.sh" squash-body)
+          factory|change-request|mirror-sync|deps)
+            commits=$(GH_TOKEN="$APP_TOKEN" gh api --paginate "/repos/$REPO/pulls/$PR/commits?per_page=100" \
+                        --jq '.[] | "\(.parents | length) \(.commit.message | @base64)"') ;;
+        esac
+        if [ "$POLICY" = deps ] && awk '$1 > 1 { found = 1 } END { exit !found }' <<<"$commits"; then
+          arm=deps-merged
+        fi
+        case "$arm" in
+          factory|change-request|mirror-sync|deps-merged)
+            body=$(cut -d' ' -f2 <<<"$commits" | "$ACTION_PATH/gate.sh" squash-body)
             how=(--squash --subject "$TITLE (#$PR)" --body "$body") ;;
           hotfix|standards-sync)
             how=(--squash --subject "$TITLE (#$PR)") ;;

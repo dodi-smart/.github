@@ -29,7 +29,11 @@
 #   - guard.sh finds the round weakening a test or touching a gate file
 #     (a workflow, the merge gate, lint, test-runner or coverage config). Every
 #     round, no input turns it off; a merge round is checked for gate files on
-#     what its resolution changed
+#     what its resolution changed. With HOLD_GATE_FILES=true, a round whose
+#     ONLY findings are gate files is not refused whole: those paths are put
+#     back to BASE_SHA, their diff is written to HELD_PATCH for a person, and
+#     the rest goes on through every check below (`held` names the paths). A
+#     gate file is still never pushed, and a weakened test still refuses all
 #   - a commit removes or rewrites a line that a commit in KEEP_RANGE not by
 #     AUTHOR_EMAIL added (the dependency bot's chosen versions)
 #   - a path matching RECORD_PATHS changed with no entry in RECORDS
@@ -116,6 +120,11 @@ check() {
     hit=$(printf '%s\n' "$changed" | grep -E "$REFUSE_PATHS" || true)
     [ -z "$hit" ] || refuse refuse-path "a commit touched a path it may not: $(printf '%s' "$hit" | oneline)"
   fi
+  if [ "${HOLD_GATE_FILES:-}" = true ] && [ "${MERGE:-}" != true ]; then
+    hold_gate_files
+    changed=$(git diff --name-only "$BASE_SHA" HEAD)
+    if [ -z "$changed" ]; then echo "only gate files changed, and they are held"; exit 0; fi
+  fi
   guard "$changed"
   if [ -n "${KEEP_RANGE:-}" ]; then
     # The lines another author's commits in the range added: a round may sit
@@ -172,6 +181,45 @@ guard() {
   esac
 }
 
+# Gate files a round may not push, split off instead of refusing the round
+# whole. Only when every guard finding is a gate file: a round that also
+# weakens a test is refused by guard() below exactly as before. The held paths
+# go back to their BASE_SHA state in one commit of the round's author (the
+# squash folds it in), and their diff is kept in HELD_PATCH for the caller to
+# show a person. Nothing here pushes a gate file or relaxes a rule.
+HOLD_SUBJECT='chore: hold gate files for a person'
+hold_gate_files() {
+  local why hits rc=0 p
+  local -a held=()
+  guard_refusal "$BASE_SHA" HEAD || rc=$?
+  [ "$rc" = 1 ] || return 0     # clean, or the guard broke: guard() decides
+  if printf '%s\n' "$hits" | grep -v ': touches a gate file$' | grep -q .; then return 0; fi
+  mapfile -t held < <(printf '%s\n' "$hits" | sed -n 's/: touches a gate file$//p' | sort -u)
+  [ "${#held[@]}" -gt 0 ] || return 0
+  # A rename touching a held path is held whole: putting back only its gate
+  # side would push the other side's deletion (or addition) on its own.
+  mapfile -t held < <({ printf '%s\n' "${held[@]}"
+    git -c core.quotePath=false diff -M --name-status "$BASE_SHA" HEAD \
+      | awk -F'\t' -v h="$(printf '%s\n' "${held[@]}")" 'BEGIN { n = split(h, a, "\n"); for (i = 1; i <= n; i++) k[a[i]] = 1 }
+                         $1 ~ /^R/ && ($2 in k || $3 in k) { print $2; print $3 }'; } | sort -u)
+  HELD_PATCH="${HELD_PATCH:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/push-round-held.patch}"
+  git diff --binary "$BASE_SHA" HEAD -- "${held[@]}" > "$HELD_PATCH"
+  for p in "${held[@]}"; do
+    if git cat-file -e "$BASE_SHA:$p" 2>/dev/null; then
+      git checkout -q "$BASE_SHA" -- "$p"
+    else
+      git rm -q -f --ignore-unmatch -- "$p"
+    fi
+  done
+  if ! git diff --cached --quiet; then
+    GIT_COMMITTER_NAME="$AUTHOR_NAME" GIT_COMMITTER_EMAIL="$AUTHOR_EMAIL" \
+      git commit -q --author="$AUTHOR_NAME <$AUTHOR_EMAIL>" -m "$HOLD_SUBJECT"
+  fi
+  out "held=$(printf '%s\n' "${held[@]}" | oneline)"
+  out "held-patch=$HELD_PATCH"
+  echo "::notice title=Gate files held::$(printf '%s\n' "${held[@]}" | oneline) not pushed; the patch is for a person."
+}
+
 # Rewrite the lockfile nearest each changed declaration with LOCK, once per
 # directory, and commit the result as part of the round.
 relock() {
@@ -205,8 +253,8 @@ relock() {
 # The trailers on the commits a round replaces, once each, minus the keys the
 # loop counts or writes: a kept one would forge the round count or a bump
 # record. Keys compare case-insensitively, as git's do.
-keep_trailers() {
-  git log --reverse --format='%(trailers:only,unfold)' "$BASE_SHA..HEAD" \
+keep_trailers() {  # [REVS]: the commits to read, default the round's
+  git log --reverse --format='%(trailers:only,unfold)' "${1:-$BASE_SHA..HEAD}" \
     | awk -v keys="Factory-Round Factory-Issue ${TRAILER_KEY:-} ${RECORD_TRAILER:-}" '
         BEGIN { n = split(tolower(keys), k, " "); for (i = 1; i <= n; i++) drop[k[i]] = 1 }
         /^[[:space:]]*$/ || seen[$0]++ { next }
@@ -214,10 +262,16 @@ keep_trailers() {
 }
 
 # Merge mode: the merge commit stays a merge. Its message is its own subject
-# (commitlint's default ignores match `Merge ... into ...`) and the round trailer.
+# (commitlint's default ignores match `Merge ... into ...`), the round trailer,
+# and the merge commit's OWN other trailers (a dependency update names the
+# generated files it took from the base with one), never the base's commits'.
 push_merge() {
+  local trailers kept
+  trailers="$TRAILER_KEY: $(( ROUNDS + 1 ))"
+  kept=$(keep_trailers -1)
+  [ -z "$kept" ] || trailers="$trailers"$'\n'"$kept"
   GIT_COMMITTER_NAME="$AUTHOR_NAME" GIT_COMMITTER_EMAIL="$AUTHOR_EMAIL" \
-    git commit -q --amend --author="$AUTHOR_NAME <$AUTHOR_EMAIL>" -m "$(git log -1 --format=%s)" -m "$TRAILER_KEY: $(( ROUNDS + 1 ))"
+    git commit -q --amend --author="$AUTHOR_NAME <$AUTHOR_EMAIL>" -m "$(git log -1 --format=%s)" -m "$trailers"
 }
 
 push() {
@@ -237,8 +291,8 @@ push() {
 }
 
 push_squash() {
-  first=$(git log --reverse --format='%s' "$BASE_SHA..HEAD" | sed -n 1p)
-  rest=$(git log --reverse --format='- %s' "$BASE_SHA..HEAD" | tail -n +2)
+  first=$(git log --reverse --format='%s' "$BASE_SHA..HEAD" | grep -vxF "$HOLD_SUBJECT" | sed -n 1p)
+  rest=$(git log --reverse --format='- %s' "$BASE_SHA..HEAD" | grep -vxF -- "- $HOLD_SUBJECT" | tail -n +2)
   trailers="$TRAILER_KEY: $(( ROUNDS + 1 ))"
   if [ "${RECORDED:-}" = true ] && [ -n "${RECORD_TRAILER:-}" ]; then
     trailers="$trailers"$'\n'$(jq -r --arg k "$RECORD_TRAILER" '.[] | select(.name and .from and .to) | "\($k): \(.name) \(.from) -> \(.to)"' "$RECORDS")
@@ -247,6 +301,7 @@ push_squash() {
   [ -z "$kept" ] || trailers="$trailers"$'\n'"$kept"
   args=(-m "$first")
   [ -n "$rest" ] && args+=(-m "$rest")
+  [ -z "${HELD:-}" ] || args+=(-m "Held for a person, not pushed (gate files): $HELD")
   args+=(-m "$trailers")
   # The author is set outright, never read from git config: claude-code-action
   # rewrites that config. A bot's ignore list matches this exact author.

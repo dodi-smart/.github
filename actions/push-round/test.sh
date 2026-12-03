@@ -63,6 +63,7 @@ phase() {
       REFUSE_PATHS="${REFUSE:-$LOCKS}" MERGE="${MERGE:-}" KEEP_RANGE="${KEEPR-$kr}" RECORD_PATHS="${RECP-$rp}" RECORDS="$WORK/records.json" \
       LOCK="${LOCK-$lk}" LOCKFILES="$LOCKS" ENV_FILE='' \
       TRAILER_KEY=Deps-Verify-Round RECORD_TRAILER=Deps-Verify-Bump RECORDED="$(sed -n 's/^recorded=//p' "$WORK/out")" \
+      HOLD_GATE_FILES="${HOLDGF:-}" HELD_PATCH="$WORK/held.patch" HELD="$(sed -n 's/^held=//p' "$WORK/out")" \
       HEAD_REF=renovate/x REPO=o/r APP_TOKEN='' GITHUB_OUTPUT="$WORK/out" bash "$HERE/round.sh" "$1" ) >> "$WORK/log" 2>&1
 }
 round() {
@@ -346,6 +347,60 @@ expect "merge: a resolution that edits a workflow is refused" \
 repo; commit "$CLAUDE_EMAIL" src/a.ts; advance 'person@example.com' .github/workflows/ci.yml; merge_in
 merge_round
 expect "merge: a base that changed a workflow is not the round's" test "$(refused)" = "$NO_TOKEN"
+
+# hold-gate-files: a round whose only findings are gate files pushes the rest,
+# and keeps the gate-file diff for a person. A gate file is never pushed, and a
+# round that also weakens a test is refused whole, exactly as without it.
+held()    { sed -n 's/^held=//p' "$WORK/out"; }
+repo; printf '{"rules":"old"}\n' > "$WORK/r/biome.json"; git -C "$WORK/r" add -A
+git -C "$WORK/r" -c user.name=renovate -c user.email=renovate@example.com commit -q --amend --no-edit
+BASE="$(git -C "$WORK/r" rev-parse HEAD)"
+commit "$CLAUDE_EMAIL" src/a.ts; commit "$CLAUDE_EMAIL" biome.json '{"rules":"new"}'
+HOLDGF=true round
+expect "hold: a round with a gate file beside code is not refused" test "$(refused)" = "$NO_TOKEN"
+expect "hold: the gate file is named as held"         test "$(held)" = biome.json
+expect "hold: the round pushes the code alone"        test "$(git -C "$WORK/r" show --format= --name-only HEAD)" = src/a.ts
+expect "hold: the gate file is as the base had it"    test "$(git -C "$WORK/r" show HEAD:biome.json)" = '{"rules":"old"}'
+expect "hold: the round is still one commit"          test "$(git -C "$WORK/r" rev-list --count "$BASE..HEAD")" = 1
+expect "hold: its subject is the agent's, not the hold's" test "$(field %s)" = 'fix: adapt to x (src/a.ts)'
+expect "hold: its body names what was held"           grep -qx 'Held for a person, not pushed (gate files): biome.json' <(body)
+expect "hold: the patch holds the gate file's change" grep -qx '+{"rules":"new"}' "$WORK/held.patch"
+expect "hold: and a person can apply it to the round" git -C "$WORK/r" apply --check "$WORK/held.patch"
+repo; commit "$CLAUDE_EMAIL" .github/workflows/new.yml
+before="$(git -C "$WORK/r" rev-parse HEAD)"
+HOLDGF=true round
+expect "hold: only gate files is neither a refusal nor a push" bash -c '[ -z "$1" ] && ! grep -q ready=true "$2"' _ "$(refused)" "$WORK/out"
+expect "hold: and the held file is named"            test "$(held)" = .github/workflows/new.yml
+expect "hold: a gate file the round added is in the patch" grep -q '^+++ b/.github/workflows/new.yml' "$WORK/held.patch"
+repo; printf 'module.exports = { rules: {} }\n' > "$WORK/r/src-lint.js"; git -C "$WORK/r" add -A
+git -C "$WORK/r" -c user.name=renovate -c user.email=renovate@example.com commit -q --amend --no-edit
+BASE="$(git -C "$WORK/r" rev-parse HEAD)"
+git -C "$WORK/r" mv src-lint.js eslint.config.js
+git -C "$WORK/r" -c user.name=who -c "user.email=$CLAUDE_EMAIL" commit -q -m "fix: move the lint config"
+commit "$CLAUDE_EMAIL" src/a.ts
+HOLDGF=true round
+expect "hold: a rename onto a gate file is held whole, both sides" test "$(held)" = "eslint.config.js src-lint.js"
+expect "hold: so its source is not deleted by the round" test "$(git -C "$WORK/r" show HEAD:src-lint.js)" = 'module.exports = { rules: {} }'
+expect "hold: and the code still goes"                 test "$(git -C "$WORK/r" show --format= --name-only HEAD)" = src/a.ts
+repo; commit renovate@example.com src/sum.test.ts "$(cat "$FIX/assertion-loosened/before/src/sum.test.ts")"
+BASE="$(git -C "$WORK/r" rev-parse HEAD)"
+commit "$CLAUDE_EMAIL" src/sum.test.ts "$(cat "$FIX/assertion-loosened/after/src/sum.test.ts")"; commit "$CLAUDE_EMAIL" eslint.config.mjs
+KEEPR='' HOLDGF=true round
+expect "hold: a weakened test beside a gate file still refuses the whole round" \
+  test "$(refused)" = 'a round may not weaken a test or touch a gate file: eslint.config.mjs: touches a gate file; src/sum.test.ts: loosens an exact assertion'
+expect "hold: and holds nothing"                      test -z "$(held)"
+conflicted_repo .github/workflows/ci.yml; resolve .github/workflows/ci.yml
+HOLDGF=true merge_round
+expect "hold: a merge round never splits a gate file off" \
+  test "$(refused)" = 'a round may not weaken a test or touch a gate file: .github/workflows/ci.yml: touches a gate file'
+
+# A merge round keeps its own trailers (the generated files a dependency
+# update took from the base), never the round key.
+merged_repo
+git -C "$WORK/r" commit -q --amend -m "$(git -C "$WORK/r" log -1 --format=%s)" -m $'Deps-Verify-Regenerate: gen/app.gen.ts\nDeps-Verify-Round: 7'
+merge_round
+expect "merge: the merge commit's own trailer is kept, the forged round is not" \
+  test "$(body | git interpret-trailers --parse)" = $'Deps-Verify-Round: 1\nDeps-Verify-Regenerate: gen/app.gen.ts'
 
 # The durable record every refusal leaves: one marker, metadata only, that a
 # caller appends to its hand-off comment and proba and the scorecard count.

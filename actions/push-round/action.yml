@@ -25,6 +25,7 @@ inputs:
   lock:          { description: 'Command that regenerates a lockfile, run in its directory when a record path changed', default: '' }
   lockfiles:     { description: 'ERE of lockfiles; the only paths the lock command may change', default: '' }
   env-file:      { description: 'Sourced before the lock command (setup-stack env-file)', default: '' }
+  hold-gate-files: { description: "'true': a round whose only guard findings are gate files pushes everything else and writes their diff to the held-patch output's file for a person, instead of being refused whole. A gate file is still never pushed", default: 'false' }
   merge:         { description: "'true' for the update job's round: exactly one merge of the base into the branch, checked by what its resolution changed and pushed as the same merge with the round trailer, never squashed", default: 'false' }
   client-id:     { description: 'secrets.GH_APP_CLIENT_ID', default: '' }
   private-key:   { description: 'secrets.GH_APP_PRIVATE_KEY', default: '' }
@@ -32,6 +33,8 @@ inputs:
 outputs:
   pushed:  { description: '"true" when a round was pushed', value: '${{ steps.push.outputs.pushed }}' }
   refused: { description: 'Why the round was refused; empty otherwise', value: '${{ steps.check.outputs.refused || steps.push.outputs.refused }}' }
+  held:    { description: 'Space-separated gate files held back from the round (hold-gate-files); empty otherwise', value: '${{ steps.check.outputs.held }}' }
+  held-patch: { description: 'The file holding their diff, when held is not empty', value: '${{ steps.check.outputs.held-patch }}' }
   record:  { description: 'The refusal as a metadata-only marker (<!-- dodi-factory:refusal {...} -->) for the caller to append to its hand-off comment; empty when pushed', value: '${{ steps.check.outputs.record || steps.push.outputs.record }}' }
 
 runs:
@@ -56,6 +59,7 @@ runs:
         LOCKFILES: ${{ inputs.lockfiles }}
         ENV_FILE: ${{ inputs.env-file }}
         MERGE: ${{ inputs.merge }}
+        HOLD_GATE_FILES: ${{ inputs.hold-gate-files }}
         ACTION_PATH: ${{ github.action_path }}
       run: '"$ACTION_PATH/round.sh" check'
 
@@ -83,5 +87,6 @@ runs:
         REPO: ${{ github.repository }}
         APP_TOKEN: ${{ steps.token.outputs.token }}
         MERGE: ${{ inputs.merge }}
+        HELD: ${{ steps.check.outputs.held }}
         ACTION_PATH: ${{ github.action_path }}
       run: '"$ACTION_PATH/round.sh" push'

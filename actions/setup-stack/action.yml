@@ -72,6 +72,12 @@ inputs:
   rust-components:
     description: 'For stack=rust, e.g. "clippy, rustfmt"'
     default: 'clippy, rustfmt'
+  rust-cache-key:
+    description: >-
+      For stack=rust: added to rust-cache's key beside the job id. A matrix job
+      passes its leg's name, or every leg shares one entry (pr-checks passes
+      `matrix.id`).
+    default: ''
   xcode-version:
     description: 'For xcode, and for kmm and flutter on macOS. Empty takes the runner default.'
     default: ''
@@ -212,6 +218,13 @@ outputs:
   lockfiles:
     description: 'ERE of every lockfile, whatever the stack. Never hand-edited. The one list; deps-intent reads the same file.'
     value: ${{ steps.defaults.outputs.lockfiles }}
+  rust-target-guard:
+    description: >-
+      Path to `rust-target-guard.sh` when rust-cache runs here, else empty. Every
+      job that saves the Rust cache (`cache-save` true) and may build through
+      mise's `mr_boxington` runs it after its last build step, so rust-cache
+      never saves a link (pr-checks does). See the README, Caches.
+    value: ${{ steps.rust-restored.outputs.guard }}
 
 runs:
   using: composite
@@ -598,10 +611,46 @@ runs:
         toolchain: ${{ inputs.rust-toolchain }}
         components: ${{ inputs.rust-components }}
 
+    # mr-boxington (mise's `mr_boxington`) keeps compiled work in its store and
+    # makes `target` a link into it, so its store rides in the entry too, under a
+    # budget that holds one build. A caller's own values win. Unused, and harmless, without mbx. README, Caches.
+    # Where the Actions cache is off, a directory that outlives the job
+    # (resolve's cache_dir) is the cache, so the store goes under it instead.
+    - id: mbx
+      if: inputs.stack == 'rust' && (steps.resolve.outputs.cache_enabled == 'true' || steps.resolve.outputs.cache_dir != '')
+      shell: bash
+      env:
+        ACTIONS_CACHE: ${{ steps.resolve.outputs.cache_enabled }}
+        CACHE_DIR: ${{ steps.resolve.outputs.cache_dir }}
+      # A path under HOME or the runner's cache dir and a size literal, never workflow input.
+      # jactionlint ignore=github-env
+      run: |
+        if [ "$ACTIONS_CACHE" = true ]; then
+          dir="${MBX_CACHE_DIR:-$HOME/.cache/mbx}"
+          printf 'MBX_CACHE_DIR=%s\nMBX_GC_MAX_TOTAL_SIZE=%s\n' "$dir" "${MBX_GC_MAX_TOTAL_SIZE:-2GiB}" >> "$GITHUB_ENV"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+        else
+          printf 'MBX_CACHE_DIR=%s\n' "${MBX_CACHE_DIR:-$CACHE_DIR/mbx}" >> "$GITHUB_ENV"
+        fi
+
     - if: inputs.stack == 'rust' && steps.resolve.outputs.cache_enabled == 'true'
       uses: Swatinem/rust-cache@v2
       with:
+        key: ${{ inputs.rust-cache-key }}
+        cache-directories: ${{ steps.mbx.outputs.dir }}
         save-if: ${{ steps.resolve.outputs.cache_save == 'true' }}
+
+    # A `target` restored as a link (an entry saved before the save-side guard)
+    # fails cargo; drop it and build cold. The caller runs the same script
+    # before the save (the `rust-target-guard` output).
+    - id: rust-restored
+      if: inputs.stack == 'rust' && steps.resolve.outputs.cache_enabled == 'true'
+      shell: bash
+      env:
+        GUARD: ${{ github.action_path }}/rust-target-guard.sh
+      run: |
+        "$GUARD"
+        echo "guard=$GUARD" >> "$GITHUB_OUTPUT"
 
     - if: inputs.xcode-version != '' && (inputs.stack == 'xcode' || runner.os == 'macOS' && steps.defaults.outputs.ios != '')
       uses: maxim-lobanov/setup-xcode@v1

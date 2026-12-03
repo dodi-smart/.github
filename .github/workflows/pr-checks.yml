@@ -359,6 +359,8 @@ jobs:
           bun-version:       ${{ inputs.bun-version }}
           flutter-version:   ${{ inputs.flutter-version }}
           rust-toolchain:    ${{ inputs.rust-toolchain }}
+          # Legs share the job id `lanes`, which is all rust-cache keys on.
+          rust-cache-key:    ${{ matrix.id }}
           # Off the Mac, setup-xcode would run for an `xcode` stack and fail.
           xcode-version:     ${{ contains(matrix.phases, 'ios') && inputs.xcode-version || '' }}
           xcode-destination: ${{ inputs.xcode-destination }}
@@ -483,6 +485,14 @@ jobs:
           path: ${{ steps.react-doctor.outputs.report-dir }}
           if-no-files-found: ignore
           retention-days: 1
+      # After the last build step, before rust-cache's post-job save: the
+      # checks lane may build through mbx, which leaves `target` a link.
+      - name: Keep a relocated Rust target out of the cache
+        if: ${{ success() && contains(matrix.phases, 'install') && steps.setup.outputs.rust-target-guard != '' && steps.setup.outputs.cache-save == 'true' }}
+        shell: bash
+        env:
+          GUARD: ${{ steps.setup.outputs.rust-target-guard }}
+        run: '"$GUARD"'
       # Last, on !cancelled(): a red phase still gets its messages checked. A CLI,
       # not a Docker action: see actions/commitlint. A push or dispatch has no pull
       # request to list commits from, so it skips.

@@ -15,7 +15,7 @@ set -euo pipefail
 # in this repo's renovate.json, and a bump releases like any chore(deps) because
 # it changes what callers run.
 # renovate: datasource=github-releases depName=sbdchd/squawk
-SQUAWK_VERSION="v2.70.0"
+SQUAWK_VERSION="v2.74.0"
 
 REPO="${SQUAWK_REPO:-sbdchd/squawk}"
 

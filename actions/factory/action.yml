@@ -9,10 +9,10 @@ description: Compute the autonomy tier or branch name, push a guarded round, dec
 
 inputs:
   command:
-    description: 'tier | branch | fields | state | push | holdout | decide | sweep | deps-merge | deps-handoff | next | link'
+    description: 'tier | branch | fields | state | push | holdout | decide | sweep | merge | handoff | next | link'
     required: true
   args:
-    description: 'Positional arguments for tier (mode risk effort) and branch (type number title), newline-separated'
+    description: 'Positional arguments for tier (mode risk effort) and branch (type number title), newline-separated; the reason for handoff'
     default: ''
   issue:
     description: 'Issue number (fields, state, push, holdout)'
@@ -39,7 +39,22 @@ inputs:
     description: 'Branch to push to (push)'
     default: ''
   base-ref:
-    description: 'The PR base branch, fetched as origin/<base-ref> (deps-merge)'
+    description: 'The PR base branch, fetched as origin/<base-ref> (merge)'
+    default: ''
+  take-generated:
+    description: "'true' resolves a conflict only in generated files by taking the base's version of each, named in a Deps-Verify-Regenerate trailer; anything else refuses every conflict (merge)"
+    default: 'false'
+  trailer-key:
+    description: 'The round trailer whose merges already on the branch are counted as rounds; empty passes rounds through (merge)'
+    default: ''
+  rounds:
+    description: 'Rounds already on the PR, used only when trailer-key is empty, for the refusal record (merge)'
+    default: '0'
+  rebase-box:
+    description: "'true' ticks Renovate's rebase box instead of asking a person (handoff)"
+    default: 'false'
+  record:
+    description: "The refusal record to append to the comment, which it is only when app-token is set (handoff)"
     default: ''
   subject:
     description: 'Commit subject for round 0; used only when it is a conventional commit header (push)'
@@ -48,7 +63,7 @@ inputs:
     description: 'Extra author emails the agent may commit as, newline-separated (push)'
     default: ''
   app-token:
-    description: 'Org App token. Without it nothing is pushed (push)'
+    description: 'Org App token. Without it nothing is pushed (push), and the comment goes out as token without the record (handoff)'
     default: ''
   app-bot:
     description: "The org App's login, `<app-slug>[bot]` (decide, next). Only its `review / verdict` counts, and it opens every agent PR; empty counts none"
@@ -98,9 +113,9 @@ outputs:
   signals:   { description: '`lint-only` when only `hk check --all` failed in PR Checks before any fix round (decide)', value: '${{ steps.run.outputs.signals }}' }
   pushed:    { description: '"true" when a round was pushed', value: '${{ steps.run.outputs.pushed }}' }
   refused:   { description: 'Why a round was not pushed', value: '${{ steps.run.outputs.refused }}' }
-  record:    { description: "The refusal as push-round's metadata-only marker, for the hand-off comment (push)", value: '${{ steps.run.outputs.record }}' }
+  record:    { description: "The refusal as push-round's metadata-only marker, for the hand-off comment (push, merge)", value: '${{ steps.run.outputs.record }}' }
   sha:       { description: 'The round commit', value: '${{ steps.run.outputs.sha }}' }
-  refuse-paths: { description: 'ERE of the holdout files of the given issue and their list, for push-round (holdout); the lockfiles (deps-merge)', value: '${{ steps.run.outputs.refuse-paths }}' }
+  refuse-paths: { description: 'ERE of the holdout files of the given issue and their list, for push-round (holdout); the lockfiles (merge)', value: '${{ steps.run.outputs.refuse-paths }}' }
   merge-refuse-paths: { description: 'refuse-paths plus the lockfiles, for the push-round of a merge round (holdout)', value: '${{ steps.run.outputs.merge-refuse-paths }}' }
   action:    { description: 'stop | update | fix-ci | fix-review | ready | review | land | handoff | give-up (update: the PR conflicts with its base; decide); dispatch | hold (next)', value: '${{ steps.run.outputs.action }}' }
   reason:    { description: 'Why', value: '${{ steps.run.outputs.reason }}' }
@@ -109,7 +124,7 @@ outputs:
   head-sha:  { description: 'PR head commit', value: '${{ steps.run.outputs.head-sha }}' }
   head-ref:  { description: 'PR head branch', value: '${{ steps.run.outputs.head-ref }}' }
   base-ref:  { description: 'PR base branch', value: '${{ steps.run.outputs.base-ref }}' }
-  rounds:    { description: 'Fix rounds already on the PR', value: '${{ steps.run.outputs.rounds }}' }
+  rounds:    { description: 'Fix rounds already on the PR (decide); the rounds merge counted or was given (merge)', value: '${{ steps.run.outputs.rounds }}' }
   run-id:    { description: 'The PR Checks run on the head', value: '${{ steps.run.outputs.run-id }}' }
   spend:     { description: "The repo's priced agent spend in USD this month (next). The reason names any unpriced runs", value: '${{ steps.run.outputs.spend }}' }
   breaker:   { description: '`cost` when the cost cap made decide give up', value: '${{ steps.run.outputs.breaker }}' }
@@ -117,7 +132,7 @@ outputs:
   review-wait-h: { description: 'Median hours the waiting agent PRs have waited for review; empty when none waits (next)', value: '${{ steps.run.outputs.review-wait-h }}' }
   dirty:     { description: 'Space-separated numbers of the open agent PRs that conflict with their base (sweep)', value: '${{ steps.run.outputs.dirty }}' }
   deps:      { description: 'JSON array of the deps:fixed dependency PRs that are dirty or behind their base, each {number, head-ref, head-sha, base-ref} (sweep)', value: '${{ steps.run.outputs.deps }}' }
-  base-sha:  { description: 'The head before the merge (deps-merge)', value: '${{ steps.run.outputs.base-sha }}' }
+  base-sha:  { description: 'The head before the merge (merge)', value: '${{ steps.run.outputs.base-sha }}' }
 
 runs:
   using: composite
@@ -136,6 +151,11 @@ runs:
         MAX_COST_USD:   ${{ inputs.max-cost-usd }}
         HEAD_REF:       ${{ inputs.head-ref }}
         BASE_REF:       ${{ inputs.base-ref }}
+        TAKE_GENERATED: ${{ inputs.take-generated }}
+        TRAILER_KEY:    ${{ inputs.trailer-key }}
+        ROUNDS:         ${{ inputs.rounds }}
+        REBASE_BOX:     ${{ inputs.rebase-box }}
+        RECORD:         ${{ inputs.record }}
         SUBJECT:        ${{ inputs.subject }}
         AGENT_EMAILS:   ${{ inputs.agent-emails }}
         APP_TOKEN:      ${{ inputs.app-token }}

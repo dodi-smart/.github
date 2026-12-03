@@ -133,6 +133,33 @@ prev "hash read from the comment"      "$H1" "$(printf '**deps:verified** ok\n<!
 prev "comment from before the marker"  ""    "**deps:verified** ok"
 prev "a short or malformed hash"       ""    "<!-- deps-intent: abc -->"
 
+# A run reads the comment from comment-file when the caller names one, and
+# never calls the API for it; without one it reads it through the API.
+STUB=$(mktemp -d); trap 'rm -rf "$STUB"' EXIT
+cat > "$STUB/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  *labels*)   echo '[]' ;;
+  *compare*)  echo '{"files":[{"filename":"src/a.ts","patch":"+x"}]}' ;;
+  *comments*) [ -z "${GH_NO_COMMENTS:-}" ] || exit 1
+              jq -nc --arg b "$COMMENT" '[{id:1,user:{type:"Bot"},body:("<!-- dodi-sticky: deps-verify -->\n"+$b)}]' ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$STUB/gh"
+run_prev() {
+  local name="$1" want="$2" got; shift 2
+  got=$(env PATH="$STUB:$PATH" GITHUB_OUTPUT=/dev/null REPO=o/r BASE_REF=main HEAD_SHA=abc NUMBER=1 VERDICT=green \
+          COMMENT="$(printf '<!-- deps-intent: %s -->' "$H1")" "$@" "$HERE/intent.sh" run 2>&1 | sed -n 's/^diff hash: .* (previous: \(.*\))$/\1/p')
+  if [ "$got" = "$want" ]; then ok "$(printf '%-52s -> %s' "$name" "${got:0:8}")"
+  else bad "$(printf '%-52s -> %s (wanted %s)' "$name" "${got:-<none>}" "$want")"; fi
+}
+printf '<!-- deps-intent: %s -->' "$H2" > "$STUB/prev.md"
+run_prev "comment-file is read, the API never asked"  "$H2"   COMMENT_FILE="$STUB/prev.md" GH_NO_COMMENTS=1
+run_prev "a named file that is missing is no comment" none    COMMENT_FILE="$STUB/missing.md" GH_NO_COMMENTS=1
+run_prev "no comment-file reads it through the API"   "$H1"
+
+
 # The update kind, from labels first and a Dependabot title otherwise. Nothing
 # merges on `unknown`, so a doubt must land there, never on minor or patch.
 kind() {

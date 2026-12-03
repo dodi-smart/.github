@@ -359,7 +359,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import glob, os, re, sys, yaml
-          from lib import checkout_ok
+          from lib import checkout_ok, uses
           bad = []
           wf = yaml.safe_load(open('.github/workflows/pr-iterate.yml'))
           upd = wf['jobs'].get('update')
@@ -408,6 +408,37 @@ jobs:
                   bad.append('pr-iterate update-deps must commit as the fix identity Renovate ignores')
               if any(re.search(r'\bgit\s+push\b', str(x.get('run', ''))) for x in steps):
                   bad.append('pr-iterate update-deps pushes outside push-round')
+          # Both jobs merge and hand off through the one factory command each:
+          # only update-deps takes generated files from the base or ticks
+          # Renovate's rebase box, and no job merges inline.
+          def fsteps(job, command):
+              return [x for x in ((wf['jobs'].get(job) or {}).get('steps') or [])
+                      if 'actions/factory@' in uses(x) and (x.get('with') or {}).get('command') == command]
+          for job, own in (('update', 'false'), ('update-deps', 'true')):
+              m, h = fsteps(job, 'merge'), fsteps(job, 'handoff')
+              if len(m) != 1 or m[0].get('id') != 'merge':
+                  bad.append(f'pr-iterate {job} must merge through actions/factory merge')
+              elif str((m[0].get('with') or {}).get('take-generated', 'false')).lower() != own:
+                  bad.append(f'pr-iterate {job}: take-generated must be {own}')
+              if len(h) != 1:
+                  bad.append(f'pr-iterate {job} must hand off through actions/factory handoff')
+              elif str((h[0].get('with') or {}).get('rebase-box', 'false')).lower() != own:
+                  bad.append(f'pr-iterate {job}: rebase-box must be {own}')
+              if any(re.search(r'\bgit\s+merge\b', str(x.get('run', ''))) for x in (wf['jobs'].get(job) or {}).get('steps') or []):
+                  bad.append(f'pr-iterate {job} merges inline instead of through actions/factory merge')
+          # The update job keeps its conflict record; handoff posts it only
+          # with the App's token, so both hand-offs pass that token.
+          h = fsteps('update', 'handoff')
+          if h and 'steps.merge.outputs.record' not in str((h[0].get('with') or {}).get('record', '')):
+              bad.append('pr-iterate update must pass the merge step\'s conflict record to the hand-off')
+          for job in ('update', 'update-deps'):
+              h = fsteps(job, 'handoff')
+              if h and 'steps.handoff-token.outputs.token' not in str((h[0].get('with') or {}).get('app-token', '')):
+                  bad.append(f'pr-iterate {job} must hand off with the App token as app-token')
+          fa = yaml.safe_load(open('actions/factory/action.yml')).get('inputs') or {}
+          for k in ('take-generated', 'rebase-box'):
+              if str((fa.get(k) or {}).get('default')) != 'false':
+                  bad.append(f'actions/factory {k} must default to false')
           # Gate files are held only by deps-verify: push-round's default keeps
           # refusing them, so pr-iterate's fix rounds are unchanged.
           pr_in = yaml.safe_load(open('actions/push-round/action.yml')).get('inputs') or {}
@@ -563,6 +594,51 @@ jobs:
           if bad:
               print('::error::' + '; '.join(bad)); sys.exit(1)
           print('release-completed dispatches to one repository and never fails a release')
+          PY
+
+      # deps-verify reads its previous comment once per run, through
+      # sticky-comment's own marker and bot filter (its read mode) in the gate:
+      # the judge reads the file, publish the job output, so the held-patch
+      # carry-forward never depends on what the judge read, and no inline copy
+      # of the marker or the filter can drift from sticky.sh.
+      - name: deps-verify reads its previous comment once, through sticky-comment
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sys
+          from lib import load, uses
+          bad = []
+          wf = load('.github/workflows/deps-verify.yml')
+          gate, verify = wf['jobs']['gate'], wf['jobs']['verify']
+          steps = gate.get('steps') or []
+          ids = [x.get('id') for x in steps]
+          prev = [x for x in steps if x.get('id') == 'previous']
+          w = (prev[0].get('with') or {}) if prev else {}
+          if not prev or 'actions/sticky-comment@' not in uses(prev[0]) \
+             or str(w.get('read')) != 'true' or w.get('key') != 'deps-verify':
+              bad.append('the deps-verify gate must read its comment with sticky-comment read: true, key deps-verify')
+          elif ids.index('previous') > ids.index('judge') or str(prev[0].get('if', '')) != str(steps[ids.index('judge')].get('if', '')):
+              bad.append('the comment read must run before the judge, whenever the judge runs')
+          elif prev[0].get('continue-on-error') is not True:
+              bad.append('a failed comment read must not fail the gate (continue-on-error: true)')
+          judge = steps[ids.index('judge')] if 'judge' in ids else {}
+          if prev and (judge.get('with') or {}).get('comment-file') != w.get('body-file'):
+              bad.append('the judge must read the comment the gate read (comment-file), not the API again')
+          if 'steps.previous.outputs.body' not in str((gate.get('outputs') or {}).get('previous-comment', '')):
+              bad.append('the gate must publish the comment it read as previous-comment')
+          pub = [x for x in verify.get('steps') or [] if x.get('id') == 'publish']
+          if not pub or 'needs.gate.outputs.previous-comment' not in str((pub[0].get('env') or {}).get('PREVIOUS', '')):
+              bad.append('publish must carry the held patch from the gate\'s previous-comment')
+          elif any(n in pub[0].get('run', '') for n in ('dodi-sticky', '/comments')):
+              bad.append('publish reads comments itself instead of through the gate\'s sticky-comment read')
+          sc = load('actions/sticky-comment/action.yml')
+          if str(((sc.get('inputs') or {}).get('read') or {}).get('default')) != 'false':
+              bad.append('sticky-comment read must default to false')
+          if 'body' not in (sc.get('outputs') or {}):
+              bad.append('sticky-comment must output the body it read')
+          if bad:
+              sys.exit('::error::' + '; '.join(bad))
+          print('deps-verify reads its previous comment once, through sticky-comment, for the judge and publish')
           PY
 
       # `sticky-comment` is read only in tag mode, which a non-empty `prompt`

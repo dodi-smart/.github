@@ -462,7 +462,7 @@ jobs:
           # The refusal's metadata-only marker (push-round's record): a refused
           # round 0 has no PR, so it is kept on the issue.
           RECORD:  ${{ steps.push.outputs.record }}
-          # Posted by the org App, the one login proba trusts a record from.
+          # Posted by the org App, the one login a record is trusted from.
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           RUN:     ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |

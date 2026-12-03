@@ -26,8 +26,14 @@ inputs:
   repository:
     description: 'owner/repo'
     default: ${{ github.repository }}
+  comment-file:
+    description: >-
+      File holding the last deps-verify comment's body, read by the caller
+      with sticky-comment's read mode. A named file that is missing is no
+      comment, which never skips. Empty reads the comment through the API.
+    default: ''
   token:
-    description: 'Token that reads the repository and pull request comments.'
+    description: 'Token that reads the repository, the compare API and the labels.'
     default: ${{ github.token }}
 
 outputs:
@@ -56,6 +62,7 @@ runs:
         TITLE:    ${{ inputs.title }}
         LABELS:   ${{ inputs.labels }}
         VERDICT:  ${{ inputs.verdict }}
+        COMMENT_FILE: ${{ inputs.comment-file }}
         REPO:     ${{ inputs.repository }}
         GH_TOKEN: ${{ inputs.token }}
         ACTION_PATH: ${{ github.action_path }}

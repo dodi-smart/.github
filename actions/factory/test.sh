@@ -655,7 +655,9 @@ expect "generated: a .gen. file, a generated/ dir, an attribute; never a lockfil
   test "$(gen web/src/app-shell.gen.ts src/generated/api.ts db/migrations/pg/0001_snapshot.json types_generated.go \
                bun.lock package-lock.json src/a.ts src/generator.ts)" = 'web/src/app-shell.gen.ts src/generated/api.ts db/migrations/pg/0001_snapshot.json types_generated.go'
 
-# 6d. deps-merge: the base merged into a stale dependency branch, in real repos.
+# 6d. merge: the base merged into a stale branch, in real repos. update-deps
+# takes generated files from the base (TAKE_GENERATED=true); the update job
+# refuses every conflict.
 D="$WORK/dm"
 dm_repo() {  # a base with app.gen.ts and src/a.ts, a renovate branch with a fix round on it
   rm -rf "$D" "$D.git"; git init -q --bare -b develop "$D.git"; git clone -q "$D.git" "$D" 2>/dev/null
@@ -668,7 +670,15 @@ dm_commit() { printf '%s\n' "$2" > "$D/$1"; git -C "$D" add -A; git -C "$D" comm
 dm_base() {  # dm_base FILE CONTENT: the base moves
   git -C "$D" checkout -q develop; dm_commit "$1" "$2"; git -C "$D" push -q origin develop; git -C "$D" checkout -q renovate/x
 }
-dm() { : > "$WORK/out"; ( cd "$D" && env -i PATH="$PATH" HOME="$WORK" GIT_CONFIG_GLOBAL=/dev/null BASE_REF=develop GITHUB_OUTPUT="$WORK/out" bash "$F" deps-merge ) > "$WORK/log" 2>&1; }
+# dm [ENV...]: update-deps' merge, or with ENV the command and flags to run.
+dm() {
+  : > "$WORK/out"
+  ( cd "$D" && env -i PATH="$PATH" HOME="$WORK" GIT_CONFIG_GLOBAL=/dev/null BASE_REF=develop GITHUB_OUTPUT="$WORK/out" \
+      "${@:-TAKE_GENERATED=true}" TRAILER_KEY="${DM_TRAILER-Deps-Verify-Update}" bash "$F" "${DM_CMD:-merge}" ) > "$WORK/log" 2>&1
+}
+# valm KEY: a multi-line output, as GitHub reads `KEY<<DELIM` ... `DELIM`.
+valm() { awk -v k="$1" 'd == "" && index($0, k "<<") == 1 { d = substr($0, length(k) + 3); next }
+                        d != "" && $0 == d { exit } d != "" { print }' "$WORK/out"; }
 dm_repo; dm_commit src/a.ts 'a fixed'; head=$(git -C "$D" rev-parse HEAD); dm_base src/b.ts 'b'
 dm
 expect "deps-merge: a base that moved cleanly is merged" test "$(git -C "$D" rev-list --parents -n 1 HEAD | awk '{ print NF }')" = 3
@@ -684,13 +694,69 @@ dm_repo; dm_commit src/app.gen.ts 'gen branch'; dm_commit src/a.ts 'a branch'; d
 head=$(git -C "$D" rev-parse HEAD)
 dm
 expect "deps-merge: a source conflict beside it is refused" \
-  test "$(val refused)" = 'the branch conflicts with develop in files the repo does not regenerate: src/a.ts'
+  test "$(valm refused)" = $'the branch conflicts with `develop` in files it does not resolve:\n\n- `src/a.ts`'
 expect "deps-merge: and the merge is aborted, nothing committed" \
   bash -c '[ "$(git -C "$1" rev-parse HEAD)" = "$2" ] && [ -z "$(git -C "$1" status --porcelain)" ]' _ "$D" "$head"
 dm_repo; dm_commit bun.lock 'lock branch'; dm_base bun.lock 'lock base'
 dm
 expect "deps-merge: a lockfile conflict is never taken from the base" \
-  test "$(val refused)" = 'the branch conflicts with develop in files the repo does not regenerate: bun.lock'
+  test "$(valm refused)" = $'the branch conflicts with `develop` in files it does not resolve:\n\n- `bun.lock`'
+expect "deps-merge: a refused merge leaves the conflict record" \
+  test "$(val record)" = '<!-- dodi-factory:refusal {"v":1,"kind":"conflict","round":1,"rules":{},"findings":0} -->'
+expect "merge: refuse-paths is the lockfile list" test "$(val refuse-paths)" = "$(cat "$HERE/../setup-stack/lockfiles.re")"
+# The rounds update-deps counts: the merges on the branch that carry its trailer.
+dm_repo; dm_base src/b.ts 'b'; dm
+git -C "$D" commit -q --amend -m "$(git -C "$D" log -1 --format=%s)" -m 'Deps-Verify-Update: 1'
+git -C "$D" push -q origin HEAD:refs/heads/renovate/x; dm_base src/c.ts 'c'; dm
+expect "merge: TRAILER_KEY counts the branch's earlier merges as rounds" test "$(val rounds)" = 1
+# The names the update-deps job used, still served for a caller on that workflow.
+dm_repo; dm_commit src/app.gen.ts 'gen branch'; dm_base src/app.gen.ts 'gen base'
+DM_CMD=deps-merge DM_TRAILER='' dm FOO=1
+expect "deps-merge: still takes generated files from the base" test "$(git -C "$D" show HEAD:src/app.gen.ts)" = 'gen base'
+# The update job: no generated file is taken, every conflict is refused with
+# the files listed, and the record carries the round it would have been.
+dm_repo; dm_commit src/app.gen.ts 'gen branch'; dm_base src/app.gen.ts 'gen base'
+head=$(git -C "$D" rev-parse HEAD)
+DM_TRAILER='' dm ROUNDS=2
+expect "merge: without take-generated a generated-file conflict is refused" \
+  test "$(valm refused)" = $'the branch conflicts with `develop` in files it does not resolve:\n\n- `src/app.gen.ts`'
+expect "merge: and aborted, nothing committed" \
+  bash -c '[ "$(git -C "$1" rev-parse HEAD)" = "$2" ] && [ -z "$(git -C "$1" status --porcelain)" ]' _ "$D" "$head"
+expect "merge: rounds passes ROUNDS through"   test "$(val rounds)" = 2
+expect "merge: the conflict record names the round it would have been" \
+  test "$(val record)" = '<!-- dodi-factory:refusal {"v":1,"kind":"conflict","round":3,"rules":{},"findings":0} -->'
+dm_repo; dm_commit src/a.ts 'a fixed'; dm_base src/b.ts 'b'
+DM_TRAILER='' dm ROUNDS=0
+expect "merge: without take-generated a clean merge still merges" \
+  bash -c '[ "$(git -C "$1" rev-list --parents -n 1 HEAD | awk "{ print NF }")" = 3 ] && [ -z "$2" ]' _ "$D" "$(val refused)"
+
+# 6e. handoff: the one "Branch not updated" comment, against a stub gh.
+H="$WORK/ho"; mkdir -p "$H/bin"
+cat > "$H/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'api -X') cat > "$H/patch" ;;
+  'pr comment') while [ $# -gt 0 ]; do [ "$1" = --body ] && printf '%s' "$2" > "$H/comment"; shift; done ;;
+  api\ /repos/o/r/pulls/5) printf '%s\n' "$PR_BODY" ;;
+  *) echo "unexpected gh $*" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$H/bin/gh"
+ho() { rm -f "$H/comment" "$H/patch"; env -i PATH="$H/bin:$PATH" H="$H" REPO=o/r PR=5 PR_BODY="${PR_BODY:-}" GITHUB_SERVER_URL=https://gh GITHUB_RUN_ID=9 "$@" > "$WORK/log" 2>&1; }
+NEXT='A person brings it up to date; the loop has stopped (`agent:iterate` removed). [Run log](https://gh/o/r/actions/runs/9)'
+ho APP_TOKEN=app RECORD='<!-- dodi-factory:refusal {} -->' bash "$F" handoff 'conflicts in:' '' '- `a<!--b`'
+expect "handoff: a person is asked, with the run log and the record" \
+  test "$(cat "$H/comment")" = $'**Branch not updated:** conflicts in:\n\n- `a&lt;!--b`\n\n'"$NEXT"$'\n\n<!-- dodi-factory:refusal {} -->'
+ho RECORD='<!-- dodi-factory:refusal {} -->' bash "$F" handoff ''
+expect "handoff: no App token posts no record, and no reason still says why" \
+  test "$(cat "$H/comment")" = $'**Branch not updated:** the branch could not be brought up to date\n\n'"$NEXT"
+PR_BODY=$'notes\n - [ ] <!-- rebase-check -->If you want to rebase' ho APP_TOKEN=app REBASE_BOX=true bash "$F" handoff 'refused <!-- x'
+expect "handoff: rebase-box ticks Renovate's box"  grep -q '\[x\] <!-- rebase-check -->' "$H/patch"
+expect "handoff: and says so, the reason escaped" \
+  test "$(cat "$H/comment")" = $'**Branch not updated:** refused &lt;!-- x\n\n'"Renovate's rebase box is ticked: it rebuilds the branch from the base, which drops the fix round, and deps-verify verifies and fixes the new head again. [Run log](https://gh/o/r/actions/runs/9)"
+PR_BODY='no box' ho bash "$F" deps-handoff 'why'
+expect "deps-handoff: still the rebase-box hand-off, a person asked with no box" \
+  bash -c '[ ! -e "$1/patch" ] && [ "$(cat "$1/comment")" = "$2" ]' _ "$H" $'**Branch not updated:** why\n\nIt has no rebase box to tick, so a person brings it up to date. [Run log](https://gh/o/r/actions/runs/9)'
 
 # 7. The dispatcher. `pick` decides from facts alone; `next` reads them.
 pickf() {  # pickf FACTS -> the decision's lines in $WORK/out

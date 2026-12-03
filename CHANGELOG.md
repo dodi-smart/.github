@@ -1,3 +1,13 @@
+## [1.63.0](https://github.com/dodi-smart/.github/compare/v1.62.0...v1.63.0) (2026-12-03)
+
+### ✨ Features
+
+* **setup-stack,pr-checks:** give each Rust lane its own cache, keep mbx's store and never save a relocated target ([9b9cbe6](https://github.com/dodi-smart/.github/commit/9b9cbe65dae72e1b85e6ff8b770dfb16d2c5a357))
+
+### 🐛 Bug Fixes
+
+* **deps-verify,pr-iterate:** hold only gate files from a fix round and update stale fixed dependency PRs ([2799a9b](https://github.com/dodi-smart/.github/commit/2799a9b926cd3d879b640d6e2ae60f181a34f461))
+
 ## [1.62.0](https://github.com/dodi-smart/.github/compare/v1.61.0...v1.62.0) (2026-12-01)
 
 ### ✨ Features

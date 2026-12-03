@@ -28,7 +28,7 @@ set -euo pipefail
 # renovate: datasource=github-releases depName=anchore/syft
 SYFT_VERSION=1.57.2
 # renovate: datasource=github-releases depName=CycloneDX/cdxgen
-CDXGEN_VERSION=13.8.0
+CDXGEN_VERSION=13.9.0
 
 tool="${1:-syft}"
 case "${RUNNER_OS:-}" in

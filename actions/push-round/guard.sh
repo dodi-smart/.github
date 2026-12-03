@@ -5,17 +5,24 @@
 # acceptance tests by name; this freezes the rest by kind, from the diff alone.
 # No model reads anything here.
 #
-#   guard.sh [--allow ERE] BASE HEAD   every rule below, on `git diff BASE HEAD`
-#   guard.sh [--allow ERE] --paths     the gate-file rule only, on paths read
-#                                      from stdin (merge mode: what a merge
-#                                      resolution changed)
+#   guard.sh [--allow ERE] [--kinds] BASE HEAD  every rule below, on
+#                                               `git diff BASE HEAD`
+#   guard.sh [--allow ERE] [--kinds] --paths    the gate-file rule only, on
+#                                               paths read from stdin (merge
+#                                               mode: what a merge resolution
+#                                               changed)
 #   guard.sh --rules                   prints TEST_RE, SNAP_RE and GATE_RE, one
-#                                      per line: the path rules dirahq-cloud's
-#                                      proba copies (factory.ts) and pins by hash
+#                                      per line: the path rules a consuming
+#                                      repo copies and pins by hash
 #
-# Prints one `path: what` line per finding. Exit 0: nothing found. Exit 1:
-# findings. Anything else is a guard that could not run, and a caller refuses
-# on any non-zero exit, so a broken guard can only refuse more.
+# Prints one `path: what` line per finding; with --kinds, one
+# `kind<TAB>path<TAB>what` line instead, so a caller keys on the kind and never
+# on the wording. The kinds: deletes_snapshot deletes_test renames_test_away
+# touches_gate_file changes_check_script removes_snapshot_entry
+# adds_skip_marker removes_test_case removes_assertion loosens_assertion.
+# Exit 0: nothing found. Exit 1: findings. Anything else is a guard that could
+# not run, and a caller refuses on any non-zero exit, so a broken guard can
+# only refuse more.
 #
 # A round is refused when it:
 #   - deletes a test file, or renames one to a path that is not a test
@@ -42,10 +49,11 @@
 # Needs: git, grep -E, awk. POSIX classes only, so BSD and GNU tools agree.
 set -uo pipefail
 
-ALLOW=''; MODE='diff'
+ALLOW=''; MODE='diff'; KINDS=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --allow) ALLOW="$2"; shift 2 ;;
+    --kinds) KINDS=1; shift ;;
     --paths) MODE=paths; shift ;;
     --rules) MODE=rules; shift ;;
     -h|--help) sed -n '2,/^set /p' "$0"; exit 0 ;;
@@ -145,10 +153,14 @@ STRICT_RE=${STRICT_RE%|}
 SNAP_ENTRY_RE='^exports\['
 
 found=0
-hit() { printf '%s: %s\n' "$1" "$2"; found=1; }
+# hit KIND PATH WHAT
+hit() {
+  if [ -n "$KINDS" ]; then printf '%s\t%s\t%s\n' "$1" "$2" "$3"; else printf '%s: %s\n' "$2" "$3"; fi
+  found=1
+}
 # Bash's own ERE match: a path is judged without a subprocess.
 is() { [[ $2 =~ $1 ]]; }
-gate_check() { { [ -n "$ALLOW" ] && is "$ALLOW" "$1"; } || ! is "$GATE_RE" "$1" || hit "$1" "touches a gate file"; }
+gate_check() { { [ -n "$ALLOW" ] && is "$ALLOW" "$1"; } || ! is "$GATE_RE" "$1" || hit touches_gate_file "$1" "touches a gate file"; }
 
 if [ "$MODE" = rules ]; then
   printf '%s\n' "$TEST_RE" "$SNAP_RE" "$GATE_RE"
@@ -160,7 +172,7 @@ if [ "$MODE" = paths ]; then
   exit "$found"
 fi
 
-[ $# -eq 2 ] || { echo "usage: guard.sh [--allow ERE] BASE HEAD | guard.sh [--allow ERE] --paths" >&2; exit 2; }
+[ $# -eq 2 ] || { echo "usage: guard.sh [--allow ERE] [--kinds] BASE HEAD | guard.sh [--allow ERE] [--kinds] --paths" >&2; exit 2; }
 BASE="$1"; HEAD="$2"
 if ! git rev-parse -q --verify "$BASE^{commit}" >/dev/null || ! git rev-parse -q --verify "$HEAD^{commit}" >/dev/null; then
   echo "guard.sh: cannot resolve $BASE or $HEAD" >&2; exit 2
@@ -177,12 +189,12 @@ while IFS=$'\t' read -r st a b; do
   case "$st" in
     D)
       deleted="$deleted$a"$'\n'
-      if is "$SNAP_RE" "$a"; then hit "$a" "deletes a snapshot"
-      elif is "$TEST_RE" "$a"; then hit "$a" "deletes a test file"
+      if is "$SNAP_RE" "$a"; then hit deletes_snapshot "$a" "deletes a snapshot"
+      elif is "$TEST_RE" "$a"; then hit deletes_test "$a" "deletes a test file"
       fi
       gate_check "$a" ;;
     R*)
-      if is "$TEST_RE" "$a" && ! is "$TEST_RE" "$b"; then hit "$a" "renames a test file to $b, which is not a test path"; fi
+      if is "$TEST_RE" "$a" && ! is "$TEST_RE" "$b"; then hit renames_test_away "$a" "renames a test file to $b, which is not a test path"; fi
       gate_check "$a"; gate_check "$b" ;;
     *)
       gate_check "$a" ;;
@@ -213,21 +225,21 @@ for pf in "$work"/f/*.path; do
   [[ $deleted == *$'\n'"$p"$'\n'* ]] && continue
   if [ "${p##*/}" = package.json ]; then
     if cat "$f.add" "$f.del" 2>/dev/null | sed 's/^/+/' | grep -qE "$SCRIPT_RE"; then
-      hit "$p" "changes a test, lint or check script"
+      hit changes_check_script "$p" "changes a test, lint or check script"
     fi
   fi
   if is "$SNAP_RE" "$p"; then
-    [ "$(net "$SNAP_ENTRY_RE" "$f")" -ge 0 ] || hit "$p" "removes a snapshot entry"
+    [ "$(net "$SNAP_ENTRY_RE" "$f")" -ge 0 ] || hit removes_snapshot_entry "$p" "removes a snapshot entry"
     continue
   fi
   # Rust keeps unit tests beside the code, so a .rs file is read for markers
   # and test cases wherever it lives; assertions only in a test path.
   is "$TEST_RE" "$p" || is '\.rs$' "$p" || continue
-  [ "$(net "$SKIP_RE" "$f")" -le 0 ] || hit "$p" "adds a skip, focus or retry marker"
-  [ "$(net "$DECL_RE" "$f")" -ge 0 ] || hit "$p" "removes a test case"
+  [ "$(net "$SKIP_RE" "$f")" -le 0 ] || hit adds_skip_marker "$p" "adds a skip, focus or retry marker"
+  [ "$(net "$DECL_RE" "$f")" -ge 0 ] || hit removes_test_case "$p" "removes a test case"
   is "$TEST_RE" "$p" || continue
-  [ "$(net "$ASSERT_RE" "$f")" -ge 0 ] || hit "$p" "removes an assertion"
-  [ "$(net "$STRICT_RE" "$f")" -ge 0 ] || hit "$p" "loosens an exact assertion"
+  [ "$(net "$ASSERT_RE" "$f")" -ge 0 ] || hit removes_assertion "$p" "removes an assertion"
+  [ "$(net "$STRICT_RE" "$f")" -ge 0 ] || hit loosens_assertion "$p" "loosens an exact assertion"
 done
 
 exit "$found"

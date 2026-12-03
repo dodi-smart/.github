@@ -110,6 +110,29 @@ run "delete ignores a missing body-file"   0 none    0 "[]" DELETE=true BODY_FIL
 run "delete leaves a human quote alone"    0 none    0 "[$(human 30 "quoting $M")]" DELETE=true
 run "delete touches only its own key"      0 none    0 "[$(bot 20 "$N t")]" DELETE=true
 
+# Read mode changes nothing and needs no body; it finds the comment the same
+# way and hands its body back, as an output and in body-file.
+run "read, no body-file, comment found"    0 found   0 "$CS" READ=true
+run "read, nothing there"                  0 none    0 "[$(human 30 "quoting $M")]" READ=true
+# outval KEY: a `KEY<<DELIM` ... `DELIM` output's value.
+outval() { awk -v k="$1" 'd == "" && index($0, k "<<") == 1 { d = substr($0, length(k) + 3); next }
+                          d != "" && $0 == d { exit } d != "" { print }' "$TMP/out"; }
+readback() {
+  local name="$1" want="$2" got gotf
+  got="$(outval body)"; gotf="$(cat "$TMP/read.md" 2>/dev/null)"
+  if [ "$got" = "$want" ] && [ "$gotf" = "$want" ]; then
+    printf '  ok   %-46s\n' "$name"; pass=$((pass + 1))
+  else
+    printf '  FAIL %-46s -> %s / %s (wanted %s)\n' "$name" "${got:-<none>}" "${gotf:-<none>}" "${want:-<none>}"
+    fail=$((fail + 1))
+  fi
+}
+run "read with a body-file"                0 found   0 "[$(human 30 "$M quote"),$(bot 31 "$M\\nline two")]" READ=true BODY_FILE="$TMP/read.md"
+readback "read hands back the bot's whole body" "$(printf '%s\nline two' "$M")"
+: > "$TMP/read.md"
+run "read with a body-file, none found"    0 none    0 "[]" READ=true BODY_FILE="$TMP/read.md"
+readback "read of nothing is an empty body"   ""
+
 echo
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

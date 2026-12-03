@@ -136,8 +136,16 @@ ROUNDS="$(printf '%s' "$compare" | count_rounds)"
 PREVIOUS=""
 # The comment is only worth reading when a match could skip the run.
 if [ "$VERDICT" = green ] && [ -n "$INTENT" ]; then
-  PREVIOUS="$(gh api "/repos/$REPO/issues/$NUMBER/comments?per_page=100" --paginate \
-                | "$HERE/../sticky-comment/sticky.sh" --body deps-verify | previous_hash)"
+  if [ -n "${COMMENT_FILE:-}" ]; then
+    # The comment the caller read once for the whole run (sticky-comment read);
+    # a file that is not there is no comment.
+    PREVIOUS="$(cat "$COMMENT_FILE" 2>/dev/null | previous_hash || true)"
+  else
+    # A caller that reads no comment itself (a deps-verify pinned to an older
+    # release, whose actions float on v1): read it here, as before.
+    PREVIOUS="$(gh api "/repos/$REPO/issues/$NUMBER/comments?per_page=100" --paginate \
+                  | "$HERE/../sticky-comment/sticky.sh" --body deps-verify | previous_hash)"
+  fi
 fi
 decide
 

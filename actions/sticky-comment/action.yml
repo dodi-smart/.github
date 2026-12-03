@@ -1,7 +1,7 @@
 # One comment per key on a pull request, edited in place on every later run.
 # Thin wrapper; the mechanics and the reasoning are in sticky.sh.
 name: Sticky comment
-description: Create a keyed comment on a pull request, or edit the existing one in place.
+description: Create a keyed comment on a pull request, edit the existing one in place, delete it, or read it back.
 
 inputs:
   key:
@@ -13,12 +13,19 @@ inputs:
     description: >-
       File holding the comment body. A missing or empty file is an ERROR, so a
       report that was never written cannot pass silently. Not needed when
-      `delete` is true.
+      `delete` is true. With `read`, where the body found is written (empty
+      when there is none); optional.
     default: ''
   delete:
     description: >-
       Delete the comment for this key instead of writing it, or do nothing when
       there is none. For a report that has gone clean.
+    default: 'false'
+  read:
+    description: >-
+      Change nothing: find the comment for this key and hand its body back, as
+      the `body` output (and in `body-file` when given). For a caller that
+      reads a value it stored in its comment.
     default: 'false'
   number:
     description: 'Pull request or issue number'
@@ -32,7 +39,7 @@ inputs:
 
 outputs:
   action:
-    description: '"created" on the first run for this key, "updated" after; "deleted" or "none" when `delete` is true'
+    description: '"created" on the first run for this key, "updated" after; "deleted" or "none" when `delete` is true; "found" or "none" when `read` is true'
     value: ${{ steps.sticky.outputs.action }}
   id:
     description: 'Comment id'
@@ -40,6 +47,9 @@ outputs:
   url:
     description: 'Comment URL'
     value: ${{ steps.sticky.outputs.url }}
+  body:
+    description: 'The comment body found, its marker line included; empty when there is none (`read`)'
+    value: ${{ steps.sticky.outputs.body }}
 
 runs:
   using: composite
@@ -50,6 +60,7 @@ runs:
         KEY:       ${{ inputs.key }}
         BODY_FILE: ${{ inputs.body-file }}
         DELETE:    ${{ inputs.delete }}
+        READ:      ${{ inputs.read }}
         NUMBER:    ${{ inputs.number }}
         REPO:      ${{ inputs.repository }}
         GH_TOKEN:  ${{ inputs.token }}

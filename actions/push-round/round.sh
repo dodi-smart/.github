@@ -52,7 +52,7 @@ refuse() {
   exit 0
 }
 
-# record KIND ROUND [HITS]: one HTML comment that proba's factory.*
+# record KIND ROUND [HITS]: one HTML comment that a consuming repo's factory
 # checks and the factory scorecard count refusals by:
 #
 #   <!-- dodi-factory:refusal {"v":1,"kind":"guard","round":2,"rules":{"deletes_test":1},"findings":1} -->
@@ -62,29 +62,15 @@ refuse() {
 # so anyone who can read the PR can count it without reading the change.
 # Kinds: precondition cap merge-shape author refuse-path guard guard-error
 # keep-range record lock moved token; from factory.sh round 0 also exists;
-# and from pr-iterate's update job `conflict`, a merge it would not resolve. A reader keys on `v` and skips a kind it does not know. Callers post
+# and from factory.sh merge `conflict`, a merge it would not resolve. A reader keys on `v` and skips a kind it does not know. Callers post
 # it with the org App's token, the one login a reader trusts it from.
-# HITS is guard.sh's findings, one `path: what` line each. Matched on the
-# whole wording, as a suffix: the path is the agent's and may hold anything.
-rule_of() {
-  case "$1" in
-    *': deletes a snapshot') echo deletes_snapshot ;;
-    *': deletes a test file') echo deletes_test ;;
-    *': renames a test file to '*', which is not a test path') echo renames_test_away ;;
-    *': touches a gate file') echo touches_gate_file ;;
-    *': changes a test, lint or check script') echo changes_check_script ;;
-    *': removes a snapshot entry') echo removes_snapshot_entry ;;
-    *': adds a skip, focus or retry marker') echo adds_skip_marker ;;
-    *': removes a test case') echo removes_test_case ;;
-    *': removes an assertion') echo removes_assertion ;;
-    *': loosens an exact assertion') echo loosens_assertion ;;
-    *) echo other ;;
-  esac
-}
+# HITS is guard.sh's findings, one `kind<TAB>path<TAB>what` line each (its
+# --kinds output), counted by the kind and never by the wording. A line with
+# no kind counts as `other`.
 record() {
-  local kind="$1" round="$2" rules l
-  rules=$(while IFS= read -r l; do [ -z "$l" ] || rule_of "$l"; done <<<"${3:-}")
-  printf '<!-- dodi-factory:refusal %s -->' "$(printf '%s\n' "$rules" | jq -Rnc --arg kind "$kind" --argjson round "$round" '
+  local kind="$1" round="$2"
+  printf '<!-- dodi-factory:refusal %s -->' "$(awk -F'\t' 'NF { print (NF > 1 ? $1 : "other") }' <<<"${3:-}" \
+    | jq -Rnc --arg kind "$kind" --argjson round "$round" '
     [inputs | select(length > 0)] | group_by(.) | map({(.[0]): length}) | add // {}
     | {v: 1, kind: $kind, round: $round, rules: ., findings: ([.[]] | add // 0)}')"
 }
@@ -153,20 +139,24 @@ check() {
 
 # The test-weakening guard, for every round here and round 0 in factory.sh
 # (`round.sh guard ARGS...`), so one rule words the refusal. Sets `why` (why a
-# round is refused) and `hits` (guard.sh's findings, for the record) and
+# round is refused) and `hits` (guard.sh's findings with their kinds, one
+# `kind<TAB>path<TAB>what` line each, for the record and hold_gate_files) and
 # returns 1 on findings, 2 when the guard could not run: a broken guard may
 # only refuse more.
 guard_refusal() {
   local rc=0
   why=''
-  hits=$("$HERE/guard.sh" "$@") || rc=$?
+  hits=$("$HERE/guard.sh" --kinds "$@") || rc=$?
   case "$rc" in
     0) hits=''; return 0 ;;
-    1) why="a round may not weaken a test or touch a gate file: $(printf '%s' "$hits" | paste -sd ';' - | sed 's/;/; /g')"
+    1) why="a round may not weaken a test or touch a gate file: $(hit_prose <<<"$hits" | paste -sd ';' - | sed 's/;/; /g')"
        return 1 ;;
     *) hits=''; why="the test guard could not run (exit $rc), so the round is refused"; return 2 ;;
   esac
 }
+# hit_prose < HITS: each finding as guard.sh words it, `path: what`. A path
+# never holds a tab: git quotes one.
+hit_prose() { awk -F'\t' 'NF { print $2 ": " $3 }'; }
 guard() {
   local why hits rc=0
   if [ "${MERGE:-}" = true ]; then
@@ -184,17 +174,19 @@ guard() {
 # Gate files a round may not push, split off instead of refusing the round
 # whole. Only when every guard finding is a gate file: a round that also
 # weakens a test is refused by guard() below exactly as before. The held paths
-# go back to their BASE_SHA state in one commit of the round's author (the
-# squash folds it in), and their diff is kept in HELD_PATCH for the caller to
-# show a person. Nothing here pushes a gate file or relaxes a rule.
-HOLD_SUBJECT='chore: hold gate files for a person'
+# go back to their BASE_SHA state in one commit of the round's author, marked
+# with a HOLD_TRAILER trailer (the squash folds it in, and its subject is never
+# the round's), and their diff is kept in HELD_PATCH for the caller to show a
+# person. Nothing here pushes a gate file or relaxes a rule.
+HOLD_TRAILER='Push-Round-Hold'
 hold_gate_files() {
-  local why hits rc=0 p
+  local why hits rc=0 p paths
   local -a held=()
   guard_refusal "$BASE_SHA" HEAD || rc=$?
   [ "$rc" = 1 ] || return 0     # clean, or the guard broke: guard() decides
-  if printf '%s\n' "$hits" | grep -v ': touches a gate file$' | grep -q .; then return 0; fi
-  mapfile -t held < <(printf '%s\n' "$hits" | sed -n 's/: touches a gate file$//p' | sort -u)
+  # Only when every finding is a gate file: then their paths are held.
+  paths=$(awk -F'\t' '$1 != "touches_gate_file" { other = 1 } { print $2 } END { exit other }' <<<"$hits") || return 0
+  mapfile -t held < <(sort -u <<<"$paths")
   [ "${#held[@]}" -gt 0 ] || return 0
   # A rename touching a held path is held whole: putting back only its gate
   # side would push the other side's deletion (or addition) on its own.
@@ -213,7 +205,7 @@ hold_gate_files() {
   done
   if ! git diff --cached --quiet; then
     GIT_COMMITTER_NAME="$AUTHOR_NAME" GIT_COMMITTER_EMAIL="$AUTHOR_EMAIL" \
-      git commit -q --author="$AUTHOR_NAME <$AUTHOR_EMAIL>" -m "$HOLD_SUBJECT"
+      git commit -q --author="$AUTHOR_NAME <$AUTHOR_EMAIL>" -m 'chore: hold gate files for a person' -m "$HOLD_TRAILER: true"
   fi
   out "held=$(printf '%s\n' "${held[@]}" | oneline)"
   out "held-patch=$HELD_PATCH"
@@ -252,10 +244,11 @@ relock() {
 
 # The trailers on the commits a round replaces, once each, minus the keys the
 # loop counts or writes: a kept one would forge the round count or a bump
-# record. Keys compare case-insensitively, as git's do.
+# record, and the hold's marker is this script's own. Keys compare
+# case-insensitively, as git's do.
 keep_trailers() {  # [REVS]: the commits to read, default the round's
   git log --reverse --format='%(trailers:only,unfold)' "${1:-$BASE_SHA..HEAD}" \
-    | awk -v keys="Factory-Round Factory-Issue ${TRAILER_KEY:-} ${RECORD_TRAILER:-}" '
+    | awk -v keys="Factory-Round Factory-Issue $HOLD_TRAILER ${TRAILER_KEY:-} ${RECORD_TRAILER:-}" '
         BEGIN { n = split(tolower(keys), k, " "); for (i = 1; i <= n; i++) drop[k[i]] = 1 }
         /^[[:space:]]*$/ || seen[$0]++ { next }
         { key = tolower($0); sub(/[[:space:]]*:.*/, "", key); sub(/^[[:space:]]+/, "", key); if (!(key in drop)) print }'
@@ -290,9 +283,21 @@ push() {
   echo "::notice title=Round pushed::Round $(( ROUNDS + 1 )) to $HEAD_REF."
 }
 
+# The subjects of the round's commits, oldest first, skipping a commit that
+# carries HOLD_TRAILER: its line starts with the trailer's value, every other
+# line with the tab.
+round_subjects() {
+  git log --reverse --format="%(trailers:key=$HOLD_TRAILER,valueonly,separator=%x2C)%x09%s" "$BASE_SHA..HEAD" \
+    | awk 'substr($0, 1, 1) == "\t" { print substr($0, 2) }'
+}
+
 push_squash() {
-  first=$(git log --reverse --format='%s' "$BASE_SHA..HEAD" | grep -vxF "$HOLD_SUBJECT" | sed -n 1p)
-  rest=$(git log --reverse --format='- %s' "$BASE_SHA..HEAD" | grep -vxF -- "- $HOLD_SUBJECT" | tail -n +2)
+  local subjects
+  subjects=$(round_subjects)
+  first=${subjects%%$'\n'*}
+  # Never an empty subject, even for a round whose every commit is marked.
+  [ -n "$first" ] || first=$(git log --reverse --format=%s "$BASE_SHA..HEAD" | sed -n 1p)
+  rest=$(tail -n +2 <<<"$subjects" | sed 's/^/- /')
   trailers="$TRAILER_KEY: $(( ROUNDS + 1 ))"
   if [ "${RECORDED:-}" = true ] && [ -n "${RECORD_TRAILER:-}" ]; then
     trailers="$trailers"$'\n'$(jq -r --arg k "$RECORD_TRAILER" '.[] | select(.name and .from and .to) | "\($k): \(.name) \(.from) -> \(.to)"' "$RECORDS")

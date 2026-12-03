@@ -493,6 +493,13 @@ The dependency-bot list lives in `actions/agent-gate/gate.sh` and nowhere else.
 is none. It needs no `body-file`. The `action` output is `deleted` or `none`.
 `zavet-check.yml` uses it to retract its comment once a pull request is clean.
 
+**`sticky-comment` read mode.** `read: true` changes nothing: it finds the
+comment for `key` the same way and hands its body back as the `body` output,
+and in `body-file` when one is given. The `action` output is `found` or
+`none`. deps-verify reads its previous comment this way once per run, in the
+gate: the judge reads the intent hash from the file, publish the held patch
+from the job output.
+
 **`zavet-check.yml` and automation PRs.** A dependency or automation bot's pull
 request is report-only; `claude[bot]` and people still fail closed. An
 automation that opens PRs with `GITHUB_TOKEN` triggers no pull request workflows

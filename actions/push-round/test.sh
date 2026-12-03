@@ -305,6 +305,11 @@ for c in "$FIX"/*/; do
   else
     expect "guard: $name is refused: $want"           bash -c '[ "$1" = 1 ] && grep -qxF -- "$2" <<<"$3"' _ "$rc" "$want" "$got"
   fi
+  # --kinds: the same findings, each with a kind a caller keys on.
+  kinds="$(cd "$WORK/g" && "$GUARD" --kinds "$GBASE" HEAD)"
+  [ "$want" = pass ] || expect "guard: $name --kinds says the same, with a known kind" \
+    bash -c '[ "$(awk -F"\t" "{ print \$2 \": \" \$3 }" <<<"$1")" = "$2" ] && ! cut -f1 <<<"$1" | grep -vxE "$3"' \
+      _ "$kinds" "$got" 'deletes_snapshot|deletes_test|renames_test_away|touches_gate_file|changes_check_script|removes_snapshot_entry|adds_skip_marker|removes_test_case|removes_assertion|loosens_assertion'
 done
 expect "guard: every fixture ran (at least 20)"     test "$cases" -ge 20
 expect "guard: an unreadable range is not a pass"  bash -c 'cd "$1" && "$2" deadbeef HEAD; [ $? = 2 ]' _ "$WORK/g" "$GUARD"
@@ -316,16 +321,16 @@ expect "guard: and only that path" \
 tree_repo "$FIX/test-script-edited"
 expect "guard: and from no other rule" \
   bash -c 'cd "$1" && "$2" --allow "^package\.json$" "$3" HEAD >/dev/null; [ $? = 1 ]' _ "$WORK/g" "$GUARD" "$GBASE"
-# dodi-smart/dirahq-cloud's proba copies the three path rules
-# (cloud/src/lib/proba/factory.ts, D-0099) and pins them to this hash too. A
-# rule change here fails this line: update the cloud copy, its fixture
-# (guard.sh --rules > cloud/src/lib/proba/__fixtures__/guard-rules.txt) and
-# both hashes in the same change.
+# A consuming repo copies the three path rules and pins them to this hash
+# too. A rule change here fails this line: update that copy, its fixture
+# (guard.sh --rules) and both hashes in the same change.
 GUARD_RULES_SHA256=01e038b7429b0842fd06092ed2b8b9462b5e1e71d136c45432470ee5cdc3473b
-expect "guard: --rules prints the three path rules proba pins by hash" \
+expect "guard: --rules prints the three path rules a consuming repo pins by hash" \
   test "$("$GUARD" --rules | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)" = "$GUARD_RULES_SHA256"
 expect "guard: --paths judges gate files alone" \
   test "$(printf 'src/a.ts\n.github/workflows/ci.yml\n' | "$GUARD" --paths)" = '.github/workflows/ci.yml: touches a gate file'
+expect "guard: --kinds --paths prints kind, path and wording, tab-separated" \
+  test "$(printf 'src/a.ts\n.github/workflows/ci.yml\n' | "$GUARD" --kinds --paths)" = $'touches_gate_file\t.github/workflows/ci.yml\ttouches a gate file'
 
 # Through push-round: a refused case refuses the round, with every finding.
 repo; commit renovate@example.com src/sum.test.ts "$(cat "$FIX/assertion-loosened/before/src/sum.test.ts")"
@@ -366,6 +371,18 @@ expect "hold: its subject is the agent's, not the hold's" test "$(field %s)" = '
 expect "hold: its body names what was held"           grep -qx 'Held for a person, not pushed (gate files): biome.json' <(body)
 expect "hold: the patch holds the gate file's change" grep -qx '+{"rules":"new"}' "$WORK/held.patch"
 expect "hold: and a person can apply it to the round" git -C "$WORK/r" apply --check "$WORK/held.patch"
+expect "hold: the hold commit's marker is not kept on the round" bash -c '! git interpret-trailers --parse <<<"$1" | grep -qi "^Push-Round-Hold:"' _ "$(body)"
+# The hold commit is told apart by its trailer, never by its subject: an
+# agent commit that happens to share the subject is still the round's.
+repo; printf '{"rules":"old"}\n' > "$WORK/r/biome.json"; git -C "$WORK/r" add -A
+git -C "$WORK/r" -c user.name=renovate -c user.email=renovate@example.com commit -q --amend --no-edit
+BASE="$(git -C "$WORK/r" rev-parse HEAD)"
+printf 'x\n' > "$WORK/r/src-a.ts"; git -C "$WORK/r" add -A
+git -C "$WORK/r" -c user.name=who -c "user.email=$CLAUDE_EMAIL" commit -q -m 'chore: hold gate files for a person'
+commit "$CLAUDE_EMAIL" biome.json '{"rules":"new"}'
+HOLDGF=true round
+expect "hold: an agent subject equal to the hold's stays the round's" test "$(field %s)" = 'chore: hold gate files for a person'
+expect "hold: and the gate file is still held"        test "$(held)" = biome.json
 repo; commit "$CLAUDE_EMAIL" .github/workflows/new.yml
 before="$(git -C "$WORK/r" rev-parse HEAD)"
 HOLDGF=true round
@@ -403,7 +420,7 @@ expect "merge: the merge commit's own trailer is kept, the forged round is not" 
   test "$(body | git interpret-trailers --parse)" = $'Deps-Verify-Round: 1\nDeps-Verify-Regenerate: gen/app.gen.ts'
 
 # The durable record every refusal leaves: one marker, metadata only, that a
-# caller appends to its hand-off comment and proba and the scorecard count.
+# caller appends to its hand-off comment and the factory checks and the scorecard count.
 rec()     { sed -n 's/^record=//p' "$WORK/out"; }
 recjson() { rec | sed -n 's/^<!-- dodi-factory:refusal \(.*\) -->$/\1/p'; }
 recq()    { recjson | jq -r "$1"; }
@@ -432,10 +449,13 @@ round
 expect "record: a push-phase refusal is recorded too"     test "$(recq .kind)" = token
 repo; ( cd "$WORK/r" && git commit -q --allow-empty -m noop && git reset -q --hard "$BASE" ); : > "$WORK/out"; phase check
 expect "record: no commits is no refusal and no record"   test -z "$(rec)"
-mkdir -p "$WORK/gx"; printf '%s\n' 'a.test.ts: deletes a test file' 'b.snap: deletes a snapshot' 'c: something new' \
-  't.test.ts: renames a test file to t.ts, which is not a test path' 'd: renames a test file to e: touches a gate file' > "$WORK/gx/hits"
-expect "record: round.sh record maps every finding, unknown ones as other" \
-  test "$(bash "$HERE/round.sh" record guard 0 "$(cat "$WORK/gx/hits")" | sed 's/^<!-- dodi-factory:refusal \(.*\) -->$/\1/' | jq -c .rules)" = '{"deletes_snapshot":1,"deletes_test":1,"other":1,"renames_test_away":1,"touches_gate_file":1}'
+# guard.sh --kinds lines are read by their kind, never their wording: a path
+# that ends in another rule's wording is not misread.
+mkdir -p "$WORK/gx"
+printf '%s\t%s\t%s\n' renames_test_away 't.test.ts' 'renames a test file to x: touches a gate file' deletes_test 'a.test.ts' 'deletes a test file' > "$WORK/gx/kinds"
+printf 'a line with no kind\n' >> "$WORK/gx/kinds"
+expect "record: a finding is counted by its kind, a line with none as other" \
+  test "$(bash "$HERE/round.sh" record guard 0 "$(cat "$WORK/gx/kinds")" | sed 's/^<!-- dodi-factory:refusal \(.*\) -->$/\1/' | jq -c .rules)" = '{"deletes_test":1,"other":1,"renames_test_away":1}'
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

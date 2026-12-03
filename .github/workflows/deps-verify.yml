@@ -149,6 +149,9 @@ jobs:
       judge:    ${{ steps.judge.outputs.judge }}    # skip | lockfile | agent
       intent:   ${{ steps.judge.outputs.intent }}
       update:   ${{ steps.judge.outputs.update }}   # major | minor | patch | lockfile | unknown
+      # The last deps-verify comment, read once per run: publish carries its
+      # held patch forward whatever the judge read or skipped.
+      previous-comment: ${{ steps.previous.outputs.body }}
     env:
       GH_TOKEN: ${{ github.token }}
       REPO:     ${{ github.repository }}
@@ -303,12 +306,27 @@ jobs:
           echo "pr-checks: $conclusion (attempt $attempt) $url"
           echo "verdict: $v"
 
+      # The last deps-verify comment, read once for the whole run through the
+      # sticky comment's own marker and bot filter: the judge reads its intent
+      # hash from the file, publish its held patch from the job output. A read
+      # that fails is no comment: the judge does not skip and nothing carries.
+      - id: previous
+        if: steps.ci.outputs.ready == 'true'
+        continue-on-error: true
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       deps-verify
+          read:      'true'
+          number:    ${{ steps.pr.outputs.number }}
+          body-file: ${{ runner.temp }}/deps-previous.md
+
       # Ends the run here when nothing new is left to judge. With no verdict yet
       # (a repo that builds in `verify`) the answer is always the agent.
       - id: judge
         if: steps.ci.outputs.ready == 'true'
         uses: dodi-smart/.github/actions/deps-intent@v1
         with:
+          comment-file: ${{ runner.temp }}/deps-previous.md
           base-ref: ${{ steps.pr.outputs.base-ref }}
           head-sha: ${{ steps.pr.outputs.head-sha }}
           number:   ${{ steps.pr.outputs.number }}
@@ -825,6 +843,8 @@ jobs:
           # the agent was not started on purpose. Empty when it never ran.
           REPORT_SOURCE: ${{ steps.agent.outputs.report }}
           AGENT_SKIPPED: ${{ steps.agent.outputs.skipped }}
+          # The last deps-verify comment, as the gate read it (sticky-comment read).
+          PREVIOUS: ${{ needs.gate.outputs.previous-comment }}
         run: |
           set -euo pipefail
           missing=false
@@ -855,10 +875,7 @@ jobs:
               printf '\n</details>\n<!-- /deps-verify:held -->\n'
             } > "$HELD_BLOCK"
           else
-            # The sticky comment's own marker and bot filter (actions/sticky-comment).
-            prev=$(gh api --paginate "/repos/$REPO/issues/$PR/comments?per_page=100" 2>/dev/null \
-                     | jq -rs '[.[][] | select((.body // "") | contains("<!-- dodi-sticky: deps-verify -->")) | select(.user.type == "Bot")] | (first | .body) // empty' || true)
-            block=$(printf '%s\n' "$prev" | sed -n '/^<!-- deps-verify:held -->$/,/^<!-- \/deps-verify:held -->$/p')
+            block=$(printf '%s\n' "${PREVIOUS:-}" | sed -n '/^<!-- deps-verify:held -->$/,/^<!-- \/deps-verify:held -->$/p')
             # shellcheck disable=SC2016  # the backticks are the markdown fence, not a substitution
             patch=$(printf '%s\n' "$block" | sed -n '/^````diff$/,/^````$/p' | sed '1d;$d')
             if [ -n "$patch" ] && ! grep -q '^(truncated' <<<"$block" && printf '%s\n' "$patch" | git apply --check - 2>/dev/null; then

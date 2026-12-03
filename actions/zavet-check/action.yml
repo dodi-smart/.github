@@ -298,6 +298,14 @@ runs:
         echo "rc=$rc" >> "$GITHUB_OUTPUT"
         exit "$rc"
 
+    # A check that built through mise's `mr_boxington` leaves `target` a link;
+    # drop it before setup-stack's rust-cache saves (see setup-stack).
+    - if: always() && steps.setup.outputs.rust-target-guard != '' && steps.setup.outputs.cache-save == 'true'
+      shell: bash
+      env:
+        GUARD: ${{ steps.setup.outputs.rust-target-guard }}
+      run: '"$GUARD"'
+
     # Guards are per-commit: the trailer belongs to the commit that touched
     # the guarded path, so checking the squashed diff would let one trailer
     # cover changes it never described. A promotion PR walks nothing: see

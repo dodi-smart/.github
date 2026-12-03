@@ -1210,6 +1210,21 @@ branch (it publishes no version tags), and Renovate can still move that pin.
   `pr-checks.yml` on every merge there for that reason. The opt-in jobs report
   without commenting on such a run.
   `RUNNER_PERSISTENT_CACHE` below needs none of that.
+- **Rust: one cache entry per matrix leg, and never a relocated `target`.**
+  rust-cache keys on the job id, which every leg of `pr-checks`' `lanes` shares,
+  so `setup-stack` adds `rust-cache-key` (pr-checks passes `matrix.id`). mise's
+  `mr_boxington` (mbx) makes `target` a link into its own store; saved, that
+  link dangles and every later restore fails cargo with `Not a directory`. So
+  `rust-target-guard.sh` removes a `target` that is a link or a file right after
+  the restore and, through the `rust-target-guard` output, after the lane's last
+  build step, before the post-job save. The mbx store itself is saved in the same
+  entry (`MBX_CACHE_DIR`, default `~/.cache/mbx`, capped by
+  `MBX_GC_MAX_TOTAL_SIZE`, default `2GiB` per leg; a caller's values win). Where
+  the Actions cache is off but a directory outlives the job (resolve's
+  `cache_dir`), the store goes under it instead. `zavet-check` runs the guard
+  before its save too. mbx's
+  remote cache is not used: it needs an S3-compatible bucket or an mbx cache
+  server, not the Actions cache.
 - **`RUNNER_PERSISTENT_CACHE` makes a directory the cache.** When the runner
   exports that variable (its `.env` is exported into every job) as an existing
   writable directory, and the job is not isolated, `setup-stack` points

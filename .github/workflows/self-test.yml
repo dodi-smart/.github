@@ -2005,6 +2005,48 @@ jobs:
           print('every cache takes an exact key, bar .next/cache, and none holds a build directory')
           PY
 
+      # rust-cache keys on the job id, which every lanes leg shares, and saves a
+      # `target` that mbx made a link as a dangling link. test.sh covers the
+      # guard script; this pins its wiring. See AGENTS.md.
+      - name: Every lanes leg keeps its own Rust cache, and none saves a relocated target
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sys
+          from lib import load, uses, conjuncts, D
+          errors = []
+          act = load('actions/setup-stack/action.yml')
+          steps = act['runs']['steps']
+          rc = [i for i, st in enumerate(steps) if uses(st).startswith('Swatinem/rust-cache@')]
+          if len(rc) != 1:
+              sys.exit('::error::setup-stack must call rust-cache exactly once')
+          i = rc[0]
+          prev = steps[i - 1] if i > 0 else {}
+          nxt = steps[i + 1] if i + 1 < len(steps) else {}
+          w = steps[i].get('with') or {}
+          if w.get('key') != D + 'inputs.rust-cache-key }}':
+              errors.append('rust-cache must take key from rust-cache-key, or matrix legs share one entry')
+          if w.get('cache-directories') != D + 'steps.mbx.outputs.dir }}' or prev.get('id') != 'mbx':
+              errors.append('rust-cache must also save the mbx store, from the mbx step right before it')
+          if nxt.get('id') != 'rust-restored' or nxt.get('if') != steps[i].get('if'):
+              errors.append('rust-restored, under the same if, must run the guard right after rust-cache restores')
+          if act['outputs'].get('rust-target-guard', {}).get('value') != D + 'steps.rust-restored.outputs.guard }}':
+              errors.append('setup-stack must output rust-target-guard from rust-restored')
+          lanes = load('.github/workflows/pr-checks.yml')['jobs']['lanes']['steps']
+          setup = [st for st in lanes if 'actions/setup-stack@' in uses(st)]
+          if not setup or (setup[0].get('with') or {}).get('rust-cache-key') != D + 'matrix.id }}':
+              errors.append('the lanes setup-stack must pass rust-cache-key: matrix.id')
+          # commitlint is pinned last by its own step above; the guard is next to last.
+          guard = lanes[-2] if len(lanes) > 1 else {}
+          terms = conjuncts(guard.get('if', ''))
+          if (guard.get('env') or {}).get('GUARD') != D + 'steps.setup.outputs.rust-target-guard }}' \
+             or "steps.setup.outputs.rust-target-guard != ''" not in terms or "steps.setup.outputs.cache-save == 'true'" not in terms:
+              errors.append("the lanes step before commitlint must run the rust-target-guard output when cache-save, ahead of rust-cache's post-job save")
+          if errors:
+              sys.exit('::error::' + ' '.join(errors))
+          print('each lanes leg has its own Rust cache key, saves the mbx store, and never saves a relocated target')
+          PY
+
       # The release is cut the moment semantic-release succeeds, so the only thing
       # between a broken merge and `next` is this `needs`. Without it the two
       # workflows race, and `next` has already moved when Self test reports.

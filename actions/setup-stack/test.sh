@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for envfile.sh, bun-version.sh, defaults.sh and the resolve and next steps.
+# Tests for envfile.sh, bun-version.sh, defaults.sh, rust-target-guard.sh and the resolve and next steps.
 #
 # Run: actions/setup-stack/test.sh
 set -uo pipefail
@@ -453,6 +453,32 @@ check "destination: no iPhone falls back to generic, with a warning" "0 generic/
 check "destination: ...the warning"                       1 "$(grep -c '::warning title=No iPhone simulator::' "$TMP/x.log")"
 check "destination: an explicit value is used as given"   "0 platform=iOS Simulator,name=iPhone 17" "$(xdest "$sims" 'platform=iOS Simulator,name=iPhone 17')"
 check "destination: a second line is refused"             "1 " "$(xdest "$sims" $'id=x\nEVIL=1')"
+
+# --- rust-target-guard.sh: a `target` that is a link or a file is removed (it
+# would be cached as a dangling link), a real one is kept, and it never fails.
+guard() { # dir -> "exit warnings"
+  (cd "$1" && "$HERE/rust-target-guard.sh") > "$TMP/g.log" 2>&1
+  printf '%s %s' "$?" "$(grep -c '^::warning' "$TMP/g.log")"
+}
+gone() { [ -e "$1" ] || [ -L "$1" ] || echo gone; }
+g="$TMP/guard"; rm -rf "$g" "$TMP/store"; mkdir -p "$g" "$TMP/store/debug"
+check "guard: no target is left alone"              "0 0" "$(guard "$g")"
+mkdir -p "$g/target/debug"; : > "$g/target/debug/keep"
+check "guard: a real target dir is kept"            "0 0" "$(guard "$g")"
+check "guard: ...with its contents"                 yes "$([ -f "$g/target/debug/keep" ] && echo yes)"
+rm -rf "$g/target"; ln -s "$TMP/store" "$g/target"
+check "guard: a target link is removed, with a warning" "0 1" "$(guard "$g")"
+check "guard: ...the link is gone"                  gone "$(gone "$g/target")"
+check "guard: ...what it pointed at is kept"         yes "$([ -d "$TMP/store/debug" ] && echo yes)"
+ln -s "$TMP/no-such-store" "$g/target"
+check "guard: a dangling target link is removed"     "0 1" "$(guard "$g")"
+check "guard: ...so cargo can create target/ again"  ok "$(mkdir -p "$g/target/debug" && echo ok)"
+rm -rf "$g/target"; echo x > "$g/target"
+check "guard: a target that is a file is removed"    "0 1" "$(guard "$g")"
+check "guard: ...the file is gone"                   gone "$(gone "$g/target")"
+git -C "$g" init -q && ln -s "$TMP/store" "$g/target" && git -C "$g" add target
+check "guard: a target link the repo tracks is kept"  "0 0" "$(guard "$g")"
+check "guard: ...still a link"                        yes "$([ -L "$g/target" ] && echo yes)"
 
 echo "setup-stack: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

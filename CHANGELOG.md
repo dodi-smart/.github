@@ -1,3 +1,9 @@
+## [1.63.3](https://github.com/dodi-smart/.github/compare/v1.63.2...v1.63.3) (2026-12-08)
+
+### ⬆️ Dependencies
+
+* **deps:** lock file maintenance ([#282](https://github.com/dodi-smart/.github/issues/282)) ([f4d15fe](https://github.com/dodi-smart/.github/commit/f4d15fe63e52d1c4d0ddf108cf70237c3bf38103))
+
 ## [1.63.2](https://github.com/dodi-smart/.github/compare/v1.63.1...v1.63.2) (2026-12-08)
 
 ### ⬆️ Dependencies

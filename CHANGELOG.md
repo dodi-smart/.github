@@ -1,3 +1,15 @@
+## [1.63.1](https://github.com/dodi-smart/.github/compare/v1.63.0...v1.63.1) (2026-12-08)
+
+### ⬆️ Dependencies
+
+* **deps:** update commitlint monorepo to v21.3.0 ([74141d7](https://github.com/dodi-smart/.github/commit/74141d7a90a3e024a686166f83e492011ecfa2d6))
+* **deps:** update dependency @kilianpaquier/semantic-release-backmerge to v1.9.4 ([fc7370d](https://github.com/dodi-smart/.github/commit/fc7370dda002d812350ed30790bb692d5dc6e1ab))
+* **deps:** update dependency cyclonedx/cdxgen to v13.9.0 ([de8f56d](https://github.com/dodi-smart/.github/commit/de8f56dec07bd4042f856eb7fc748c7e674f22f7))
+* **deps:** update dependency firebase-tools to v15.38.1 ([4974741](https://github.com/dodi-smart/.github/commit/4974741c4e5bfd2924403074e315abc737b10af1))
+* **deps:** update dependency node to v26 ([b419126](https://github.com/dodi-smart/.github/commit/b4191260123f4da60744db4c2db87b0b7fec284f))
+* **deps:** update dependency sbdchd/squawk to v2.74.0 ([b1d99bb](https://github.com/dodi-smart/.github/commit/b1d99bb4a5c147fcea89dba8fcffd0a45d1ac97b))
+* **deps:** update gradle to v9 ([0c7aaf7](https://github.com/dodi-smart/.github/commit/0c7aaf7d5a631f9f9f5df5416dddf9db807e9b89))
+
 ## [1.63.0](https://github.com/dodi-smart/.github/compare/v1.62.0...v1.63.0) (2026-12-03)
 
 ### ✨ Features

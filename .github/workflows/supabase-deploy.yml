@@ -68,6 +68,15 @@ on:
         type: boolean
         default: false
 
+      # --include-roles on db push: run supabase/roles.sql before the
+      # migrations. Roles belong to the cluster, so a declarative schema cannot
+      # create them, yet a migration may grant to one. The file must be
+      # idempotent and set no password; off by default because a caller
+      # without the file would fail.
+      roles:
+        type: boolean
+        default: false
+
       # Deploy supabase/functions when it holds anything. Off entirely turns
       # this off even for a non-empty directory, for a caller that deploys
       # functions some other way.
@@ -184,11 +193,15 @@ jobs:
       - name: Push database migrations
         env:
           SEED: ${{ inputs.seed }}
+          ROLES: ${{ inputs.roles }}
         run: |
           set -euo pipefail
           flag=""
           if [ "$SEED" = "true" ]; then
             flag="--include-seed"
+          fi
+          if [ "$ROLES" = "true" ]; then
+            flag="$flag --include-roles"
           fi
           # shellcheck disable=SC2086
           supabase db push $flag "$DB_TARGET" --yes

@@ -262,6 +262,7 @@ renames `[inbucket]` to `[local_smtp]` in `supabase/config.toml` and checks
 | `cli-version` | *(required)* | Supabase CLI version, pinned and Renovate-marked in the caller |
 | `environment` | `""` | Name of a GitHub environment configured in the caller's repo. Empty means no environment: no protection rules, no environment secrets |
 | `seed` | `false` | Pass `--include-seed` to `supabase db push` |
+| `roles` | `false` | Pass `--include-roles` to `supabase db push`: runs the caller's idempotent `supabase/roles.sql`, which sets no password, before the migrations |
 | `functions` | `true` | Deploy `supabase/functions` when it holds anything; `false` skips it even if it does |
 | `health-url` | `""` | Base URL to probe after deploy. Empty skips the health check entirely |
 | `health-routes` | `"/"` | Space-separated routes appended to `health-url` |

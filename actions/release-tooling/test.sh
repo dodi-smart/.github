@@ -71,7 +71,7 @@ env -u GITHUB_ACTIONS -u GITHUB_REF -u GITHUB_HEAD_REF -u GITHUB_EVENT_NAME -u G
   PATH="$prefix/node_modules/.bin:$PATH" NODE_PATH="$prefix/node_modules" \
   semantic-release --dry-run --no-ci > "$tmp/out" 2>&1 \
   || { cat "$tmp/out"; echo "FAIL: semantic-release did not run"; exit 1; }
-grep -q "Published release 1.0.0" "$tmp/out" \
+grep -q "Release 1.0.0 would be published" "$tmp/out" \
   || { cat "$tmp/out"; echo "FAIL: semantic-release found no release in a feat commit"; exit 1; }
 
 [ ! -e node_modules ] || { echo "FAIL: the run created a node_modules in the checkout"; exit 1; }

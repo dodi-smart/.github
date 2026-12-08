@@ -127,14 +127,14 @@ jobs:
       # The deps:fixed dependency PRs gone stale, for update-deps (sweep only).
       deps-stale: ${{ steps.sweep.outputs.deps }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.63.2
         with:
           selector: light
 
       # agent:no-touch first, unconditionally. A workflow_run or status payload
       # carries no labels, so `decide` reads the PR's and the issue's live.
       - id: gate
-        uses: dodi-smart/.github/actions/agent-gate@v1
+        uses: dodi-smart/.github/actions/agent-gate@pinned/v1.63.2
         with:
           labels:        ${{ toJson(github.event.pull_request.labels.*.name) }}
           number:        ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
@@ -151,7 +151,7 @@ jobs:
       # the App posted it. Read-only, and empty when no App is configured.
       - id: app
         if: steps.gate.outputs.proceed == 'true' && !contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name)
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.63.2
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -160,7 +160,7 @@ jobs:
       # A sweep decides nothing about one PR: it lists the conflicted ones below.
       - id: decide
         if: steps.gate.outputs.proceed == 'true' && !contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name)
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.63.2
         with:
           command:    decide
           app-bot:    ${{ steps.app.outputs.login }}
@@ -184,7 +184,7 @@ jobs:
 
       - id: pick
         if: steps.gate.outputs.proceed == 'true' && (steps.route.outputs.action == 'fix-ci' || steps.route.outputs.action == 'fix-review')
-        uses: dodi-smart/.github/actions/pick-runner@v1
+        uses: dodi-smart/.github/actions/pick-runner@pinned/v1.63.2
         with:
           weight:             ${{ inputs.runner-weight }}
           labels:             ${{ inputs.runner-labels }}
@@ -195,7 +195,7 @@ jobs:
       # the App pinned to the head it read.
       - id: land
         if: steps.route.outputs.action == 'land'
-        uses: dodi-smart/.github/actions/merge-gate@v1
+        uses: dodi-smart/.github/actions/merge-gate@pinned/v1.63.2
         with:
           policy:      factory
           number:      ${{ steps.decide.outputs.number }}
@@ -209,7 +209,7 @@ jobs:
       # caller's schedule came round. A listing only; `relay-dirty` acts on it.
       - id: sweep
         if: steps.gate.outputs.proceed == 'true' && (contains(fromJSON('["schedule","workflow_dispatch"]'), github.event_name) || steps.land.outputs.merged == 'true')
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.63.2
         with:
           command: sweep
         env:
@@ -220,7 +220,7 @@ jobs:
       # write as well as pull-requests write.
       - id: app-token
         if: contains(fromJSON('["ready","review","judge","land","handoff","give-up","relay"]'), steps.route.outputs.action) || steps.sweep.outputs.dirty != ''
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.63.2
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -232,7 +232,7 @@ jobs:
       - name: Clear the request label
         id: unlabel
         if: contains(fromJSON('["land","handoff","give-up","relay"]'), steps.route.outputs.action) && steps.app-token.outputs.token != ''
-        uses: dodi-smart/.github/actions/clear-request-label@v1
+        uses: dodi-smart/.github/actions/clear-request-label@pinned/v1.63.2
         with:
           number: ${{ steps.decide.outputs.number }}
           label:  agent:iterate
@@ -302,7 +302,7 @@ jobs:
       - name: Clear the request label on the conflicted PRs
         id: unlabel-dirty
         if: steps.sweep.outputs.dirty != '' && steps.app-token.outputs.token != ''
-        uses: dodi-smart/.github/actions/clear-request-label@v1
+        uses: dodi-smart/.github/actions/clear-request-label@pinned/v1.63.2
         with:
           number: ${{ steps.sweep.outputs.dirty }}
           label:  agent:iterate
@@ -344,7 +344,7 @@ jobs:
       REPO:     ${{ github.repository }}
       PR:       ${{ needs.gate.outputs.number }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.63.2
         with:
           selector: light
 
@@ -365,7 +365,7 @@ jobs:
       # push-round's metadata-only marker, kind `conflict`, counted like the
       # rest.
       - id: merge
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.63.2
         with:
           command:  merge
           base-ref: ${{ needs.gate.outputs.base-ref }}
@@ -375,7 +375,7 @@ jobs:
       # may not hand-edit either.
       - id: holdout
         if: steps.merge.outputs.refused == ''
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.63.2
         with:
           command:  holdout
           base-sha: ${{ steps.merge.outputs.base-sha }}
@@ -384,7 +384,7 @@ jobs:
       # Only this step pushes, with the fix job's identity and checks.
       - id: push
         if: steps.merge.outputs.refused == ''
-        uses: dodi-smart/.github/actions/push-round@v1
+        uses: dodi-smart/.github/actions/push-round@pinned/v1.63.2
         with:
           merge:        'true'
           base-sha:     ${{ steps.merge.outputs.base-sha }}
@@ -407,7 +407,7 @@ jobs:
       # With no App, the comment goes out without the record.
       - id: handoff-token
         if: ${{ always() && steps.push.outputs.pushed != 'true' }}
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.63.2
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -419,7 +419,7 @@ jobs:
       # from the merge step (a conflict) or push-round, is posted only with
       # the App's token, so the factory checks and the scorecard can count it.
       - if: ${{ always() && steps.push.outputs.pushed != 'true' }}
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.63.2
         with:
           command:   handoff
           pr:        ${{ needs.gate.outputs.number }}
@@ -429,7 +429,7 @@ jobs:
 
       - name: Clear the request label
         if: ${{ always() && steps.push.outputs.pushed != 'true' }}
-        uses: dodi-smart/.github/actions/clear-request-label@v1
+        uses: dodi-smart/.github/actions/clear-request-label@pinned/v1.63.2
         with:
           number: ${{ needs.gate.outputs.number }}
           label:  agent:iterate
@@ -467,7 +467,7 @@ jobs:
       FIX_NAME:  github-actions[bot]
       FIX_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.63.2
         with:
           selector: light
 
@@ -486,7 +486,7 @@ jobs:
       # The update job's merge, taking generated files from the base, and
       # counting its rounds by its own trailer.
       - id: merge
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.63.2
         with:
           command:        merge
           base-ref:       ${{ matrix.pr.base-ref }}
@@ -497,7 +497,7 @@ jobs:
       # base's version, so it changes nothing push-round counts as the round's.
       - id: push
         if: steps.merge.outputs.refused == ''
-        uses: dodi-smart/.github/actions/push-round@v1
+        uses: dodi-smart/.github/actions/push-round@pinned/v1.63.2
         with:
           merge:        'true'
           base-sha:     ${{ steps.merge.outputs.base-sha }}
@@ -516,7 +516,7 @@ jobs:
       # Renovate: the next sweep reads it again, and a tick would drop that push.
       - id: handoff-token
         if: ${{ always() && (steps.merge.outputs.refused != '' || (steps.push.outputs.refused != '' && !startsWith(steps.push.outputs.refused, 'the branch moved'))) }}
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.63.2
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -525,7 +525,7 @@ jobs:
       # A PR body edit and a comment, both as the App: Renovate acts on its
       # box, and a GITHUB_TOKEN edit would start nothing anyway.
       - if: ${{ always() && steps.handoff-token.outcome != 'skipped' }}
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.63.2
         with:
           command:    handoff
           rebase-box: 'true'
@@ -551,7 +551,7 @@ jobs:
       REPO:     ${{ github.repository }}
       PR:       ${{ needs.gate.outputs.number }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.63.2
         with:
           selector: ${{ needs.gate.outputs.runner }}
 
@@ -592,7 +592,7 @@ jobs:
       # the status, the App after a round. The gate has already tied the event
       # to an agent:iterate PR on its current head.
       - id: agent
-        uses: dodi-smart/.github/actions/run-agent@v1
+        uses: dodi-smart/.github/actions/run-agent@pinned/v1.63.2
         with:
           oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # actions/pick-model: a first CI fix is usually mechanical, lint
@@ -647,7 +647,7 @@ jobs:
       # The holdout list as round 0 wrote it, as push-round's refuse-paths.
       - id: holdout
         if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.63.2
         with:
           command:  holdout
           base-sha: ${{ steps.facts.outputs.base-sha }}
@@ -658,7 +658,7 @@ jobs:
       # mints the App token itself, after its checks.
       - id: push
         if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
-        uses: dodi-smart/.github/actions/push-round@v1
+        uses: dodi-smart/.github/actions/push-round@pinned/v1.63.2
         with:
           base-sha:     ${{ steps.facts.outputs.base-sha }}
           head-ref:     ${{ needs.gate.outputs.head-ref }}
@@ -682,7 +682,7 @@ jobs:
       # With no App, the comment goes out without the record.
       - id: handoff-token
         if: ${{ always() && steps.push.outputs.pushed != 'true' }}
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.63.2
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}

@@ -77,11 +77,11 @@ jobs:
       checks: read          # the required check run
       statuses: read        # mirror / recomputed
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.63.2
         with:
           selector: '["self-hosted","Linux","light"]'
 
-      - uses: dodi-smart/.github/actions/merge-gate@v1
+      - uses: dodi-smart/.github/actions/merge-gate@pinned/v1.63.2
         with:
           policy:         mirror-sync
           required-check: ${{ inputs.required-check }}

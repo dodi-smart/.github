@@ -1,3 +1,10 @@
+## [1.63.2](https://github.com/dodi-smart/.github/compare/v1.63.1...v1.63.2) (2026-12-08)
+
+### ⬆️ Dependencies
+
+* **deps:** update dependency java-jdk to v25 ([#278](https://github.com/dodi-smart/.github/issues/278)) ([7740f0e](https://github.com/dodi-smart/.github/commit/7740f0e48890fb96341f9b9ce9ec3b963148bf0a))
+* **deps:** update dependency semantic-release to v26 ([#280](https://github.com/dodi-smart/.github/issues/280)) ([b7280f9](https://github.com/dodi-smart/.github/commit/b7280f99b261f49dd31c386afee0ddae107c47f9))
+
 ## [1.63.1](https://github.com/dodi-smart/.github/compare/v1.63.0...v1.63.1) (2026-12-08)
 
 ### ⬆️ Dependencies

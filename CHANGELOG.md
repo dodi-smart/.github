@@ -1,3 +1,9 @@
+## [1.64.0](https://github.com/dodi-smart/.github/compare/v1.63.3...v1.64.0) (2026-12-09)
+
+### ✨ Features
+
+* **supabase-deploy:** run the caller's roles file before its migrations when asked ([#283](https://github.com/dodi-smart/.github/issues/283)) ([1fb8ae6](https://github.com/dodi-smart/.github/commit/1fb8ae65aeb7f25f889328903a9382ca4baaff69))
+
 ## [1.63.3](https://github.com/dodi-smart/.github/compare/v1.63.2...v1.63.3) (2026-12-08)
 
 ### ⬆️ Dependencies

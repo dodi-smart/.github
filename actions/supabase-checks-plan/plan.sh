@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The lanes a supabase-checks run needs, one matrix leg each (DODI-00056): a
+# The lanes a supabase-checks run needs, one matrix leg each: a
 # check that is off, or a pull request that touches none of its paths, books no
 # runner. The rules live here and nowhere else, so test.sh can hold one row each.
 #

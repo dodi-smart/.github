@@ -441,7 +441,7 @@ scenario 'Autonomous Low Low' 'completed success' 'failure' false '["agent:itera
 expect "changes after 3 rounds gives up"      test "$(decide)" = give-up
 scenario 'Autonomous Low Low' 'completed success' 'success'
 expect "green and approved at merge lands"    test "$(decide)" = land
-# Only a Chore lands on the review alone; anything else asks the judge (DODI-00071).
+# Only a Chore lands on the review alone; anything else asks the judge.
 TYPE=Bug scenario 'Autonomous Low Low' 'completed success' 'success'
 expect "an approved Bug at merge asks the judge" test "$(decide)" = judge
 expect "and outputs the issue type"           test "$(val type)" = Bug
@@ -1014,7 +1014,7 @@ expect "link applies each blocker an agent named, skipping one already linked" \
   test "$(val linked)|$(val missing)|$(val failed)" = 'o/api#7 o/api#8|1|'
 expect "a person's block is not read"                                  bash -c '! grep -q "issues/99" "$1"' _ "$L/calls"
 expect "the links are made by the blocker's id"                        test "$(grep -c '^  issue_id=700$' "$L/calls")" = 1
-expect "a missing blocker is never filed (DODI-00069)"                 bash -c '! grep -qx "POST /repos/o/api/issues" "$1"' _ "$L/calls"
+expect "a missing blocker is never filed"                 bash -c '! grep -qx "POST /repos/o/api/issues" "$1"' _ "$L/calls"
 expect "but listed for a person, with its plan"                        grep -q 'POST /refunds' "$L/calls"
 expect "and the blocker hears where the plan is"                       grep -q 'POST /repos/o/api/issues/7/comments' "$L/calls"
 expect "the missing list carries a marker naming the plan"              grep -q 'missing-blockers https://x/c1' "$L/calls"

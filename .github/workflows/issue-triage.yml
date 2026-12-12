@@ -586,7 +586,7 @@ jobs:
       # dependencies by a script, not the agent: the agent's token is scoped to
       # this repo, and the dispatcher skips an issue with an open blocker. A
       # blocker named by title that does not exist is listed for a person, not
-      # filed (DODI-00069). No App, or no block, links nothing and fails nothing.
+      # filed. No App, or no block, links nothing and fails nothing.
       # Most plans name no other repo: look first, with this repo's token, so
       # the org-wide write token is minted only when there is a block to link.
       - id: block

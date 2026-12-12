@@ -325,7 +325,7 @@ is_num() { [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]]; }
 # rounds, or once the agent spend of the PR's issue (its notices plus the PR's;
 # the PR's alone with no issue) reaches MAX_COST_USD. Unpriced runs add nothing
 # and the reason names them. A spend it cannot read gives up too (fail closed).
-# The cost cap writes no field: it never demotes a tier (DODI-00068).
+# The cost cap writes no field: it never demotes a tier.
 #
 # The verdict is the newest `review / verdict` the org App posted on the head,
 # read through merge-gate's statuses.sh. The same context from anyone else is
@@ -476,7 +476,7 @@ decide() {
     success)
       [ "$tier" = merge ] || finish handoff "review approved $head; tier $tier stops here for a person"
       # Only a Chore lands on the review alone; any other type, or none, also
-      # needs the judge (DODI-00071). merge-gate enforces the same rule.
+      # needs the judge. merge-gate enforces the same rule.
       [ "$F_TYPE" = Chore ] && finish land "checks green and review approved $head"
       judge=$("$STATUSES_SH" app "$JUDGE_CONTEXT" "${APP_BOT:-}" <<<"$statuses" 2>/dev/null || true)
       case "$judge" in
@@ -717,7 +717,7 @@ handoff() {
 #         issues: [{number, created, priority, state, mode, labels, blocked}]}
 # blocked: the issue's open "blocked by" issues, in any repo of the org
 # (GitHub's issue dependencies). One open blocker keeps it from being picked.
-# budget: FACTORY_BUDGET_USD, null when unset, which holds (DODI-00068).
+# budget: FACTORY_BUDGET_USD, null when unset, which holds.
 # An issue implement already started is no longer `Plan ready` (set_state), so
 # it is never picked twice without a person.
 # ---------------------------------------------------------------------------
@@ -892,7 +892,7 @@ blockers() {
 # Reads the newest plan an agent login posted, and the ```blocked-by block in it.
 # A blocker named by title is looked up in its repo by exact title, open or
 # closed. One that does not exist is listed in a comment for a person to file:
-# no agent step creates an issue (DODI-00069). Each new link leaves one
+# no agent step creates an issue. Each new link leaves one
 # comment on the blocker pointing at the plan, so the shared work is planned
 # once, where it lands, and linked rather than restated.
 #
@@ -936,7 +936,7 @@ link() {
       # newest page of the repo's own list before search sees it.
       [ -n "$num" ] || num=$(gh api "/repos/$brepo/issues?state=all&sort=created&direction=desc&per_page=100" 2>/dev/null \
               | jq -r --arg t "$title" '[.[] | select(.pull_request == null and (.title | ascii_downcase) == ($t | ascii_downcase)) | .number] | first // empty') || num=''
-      # DODI-00069: no agent step files an issue. A person files it and names
+      # No agent step files an issue. A person files it and names
       # its number, or links it by hand; the comment below lists what is missing.
       [ -n "$num" ] || { missing="${missing:+$missing$'\n'}- \`$brepo\`: $title. $plan"; continue; }
     fi

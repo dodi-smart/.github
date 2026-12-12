@@ -10,7 +10,7 @@
 # all three depend on that repo's branches and layout. A caller that also runs
 # `pr-checks.yml` should gate both jobs with the same `if:`.
 #
-# The job graph follows DODI-00056, the shape `pr-checks.yml` has: `plan` reads
+# The job graph follows the shape `pr-checks.yml` has: `plan` reads
 # the inputs and the pull request's file list and emits the lanes this run
 # needs; `lanes` runs them, one matrix leg each, with one checkout and one
 # install per lane; `Supabase Checks` is the one row a caller requires. A
@@ -152,7 +152,7 @@ on:
 
 jobs:
   # Decides which lanes this run needs, so a disabled feature or an untouched
-  # path books no runner and leaves no row (DODI-00056). Reads the pull
+  # path books no runner and leaves no row. Reads the pull
   # request's file list through the API, without a checkout.
   plan:
     name: Plan

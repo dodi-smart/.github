@@ -86,6 +86,20 @@ jobs:
           fi
           echo "every step reads the changed-file list from files-path"
 
+      # This repo is public and its readers cannot open the org's private
+      # records, so a citation of one resolves nowhere and names a private repo
+      # besides. Write the reason next to the rule. CHANGELOG.md is release
+      # history and stays as it was. The bracket keeps each pattern from
+      # matching this step.
+      - name: Nothing cites a private decision record or repo
+        run: |
+          set -euo pipefail
+          if hits=$(git grep -nE 'DODI[-][0-9]{5}|dev[-]standards' -- ':!CHANGELOG.md'); then
+            echo "::error::write the reason itself; a private decision id or repo name means nothing to this repo's readers:"
+            echo "$hits"; exit 1
+          fi
+          echo "no file cites a private decision record or repo"
+
       # A download without retries turns one network blip into a red job on
       # every repo at once; an API call without a time limit hangs a job until
       # its timeout. Every shipped curl carries one or the other, a download both.
@@ -1587,7 +1601,7 @@ jobs:
           # other gate gaining it is an error.
           reads_actions = {
               'pr-review': 'held it before this rule existed',
-              'pr-iterate': "decide lists the runs whose notices hold the issue's agent spend (DODI-00068)",
+              'pr-iterate': "decide lists the runs whose notices hold the issue's agent spend",
           }
           bad = []
           for f in files:
@@ -2059,7 +2073,7 @@ jobs:
           readme = open('README.md').read()
 
           # Every `weight)  sel="..."` arm is a preset, whatever it is called, as
-          # dev-standards' read-presets.sh reads it, so there is no list to keep.
+          # the fleet's runner tooling reads it, so there is no list to keep.
           got = dict(re.findall(r'^\s+([a-z]+)\)\s+sel="([^"]*)"', picker, re.M))
 
           # The README rows are the table under its `weight` header.
@@ -2593,7 +2607,7 @@ jobs:
           print('the deps-verify gate keeps its permissions and its shape-only pre-filter')
           PY
 
-      # supabase-checks follows DODI-00056: a plan job decides the lanes, a
+      # supabase-checks has the pr-checks shape: a plan job decides the lanes, a
       # matrix job guarded against an empty matrix runs them, and one summary
       # row reports. An off feature or an untouched path books no runner.
       - name: supabase-checks plans its lanes through tested actions, every feature off by default

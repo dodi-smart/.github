@@ -56,7 +56,7 @@ on:
         type: number
         default: 3
       # The issue's agent spend at which the loop gives up before another
-      # round, read from the `Agent run` notices (DODI-00068).
+      # round, read from the `Agent run` notices.
       max-cost-usd:
         type: number
         default: 20

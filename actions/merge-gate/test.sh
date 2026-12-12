@@ -123,7 +123,7 @@ decide "factory: merge tier, approved, green"                     true  "$F" "$F
 decide "factory: the branch conflicts with its base"              false "$F" "$FL" TIER=merge REVIEW=success MERGEABLE=dirty
 decide "factory: behind its base is not a conflict"               true  "$F" "$FL" TIER=merge REVIEW=success MERGEABLE=behind
 decide "factory: mergeable state not computed yet"                true  "$F" "$FL" TIER=merge REVIEW=success MERGEABLE=unknown
-# Only a Chore lands on the review alone (DODI-00071).
+# Only a Chore lands on the review alone.
 decide "factory: a Bug approved by the review alone"              false "$F" "$FL" TIER=merge REVIEW=success ISSUE_TYPE=Bug
 decide "factory: an Improvement approved by the review alone"     false "$F" "$FL" TIER=merge REVIEW=success ISSUE_TYPE=Improvement
 decide "factory: an untyped issue approved by the review alone"   false "$F" "$FL" TIER=merge REVIEW=success ISSUE_TYPE=

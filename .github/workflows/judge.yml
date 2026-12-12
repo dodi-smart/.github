@@ -1,4 +1,4 @@
-# Reusable: the independent judge's request and verdict (dev-standards DODI-00065).
+# Reusable: the independent judge's request and verdict.
 #
 # The judge is another model family than the agents that write the code: Grok,
 # run as Grok Bot, acting as the review-only App `dodi-judge`. Grok Bot runs

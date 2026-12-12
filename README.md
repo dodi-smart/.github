@@ -72,7 +72,7 @@ caller keeps working.
 | `issue-decompose.yml` | `agent:decompose`, applied by a person | Creates the children triage proposed on an Epic or an Initiative as sub-issues, with a script, not an agent. Nothing is created when one entry is bad. The rules are in `actions/decompose/decompose.sh` |
 | `issue-implement.yml` | `agent:implement`, `@claude implement` | Holdout tests from the plan's acceptance criteria, then code. A step pushes one commit to `feat\|fix\|chore/<n>-<slug>` and opens a draft PR. Requires a plan. |
 | `pr-iterate.yml` | `agent:iterate`, PR Checks completed, the review verdict status | The agent fix loop: up to 3 fix rounds on red checks or a `changes` verdict, and none once the issue's agent spend reaches `max-cost-usd` (default 20 USD, read from the `Agent run` notices), then ready for review, then a squash merge (the repo must allow squash merges) when the issue is `Autonomous` with Risk and Effort `Low`. A PR that conflicts with its base gets the base merged in, or goes to a person with the conflicted files; the caller should add a `schedule:` trigger for the sweep that finds them. Every push, ready and merge is a step, not the agent. A Renovate or Dependabot PR stops, label or not: deps-verify owns it. The one exception is the sweep: a `deps:fixed` dependency PR that is `dirty` or `behind` its base gets the base merged in (`update-deps`, as deps-verify's fix identity, at most `max-dependency-updates` times, default 5, `0` turns it off), a conflict only in generated files taken from the base and left to deps-verify to regenerate, and any other conflict handed back to Renovate by ticking its rebase box |
-| `judge.yml` | `agent:judge`, a review by `dodi-judge[bot]`, a schedule | The independent judge (another model family, Grok Bot acting as the review-only `dodi-judge` App): marks `judge / verdict` pending, posts the judge's verdict on the head with the org App, and times out unanswered requests. On the merge tier, every issue type but Chore needs its approval to land (DODI-00070). See [Judge verdict](#judge-verdict) |
+| `judge.yml` | `agent:judge`, a review by `dodi-judge[bot]`, a schedule | The independent judge (another model family, Grok Bot acting as the review-only `dodi-judge` App): marks `judge / verdict` pending, posts the judge's verdict on the head with the org App, and times out unanswered requests. On the merge tier, every issue type but Chore needs its approval to land. See [Judge verdict](#judge-verdict) |
 | `dispatch.yml` | PR closed, review submitted, issue unlabeled or edited, a schedule | The deterministic dispatcher: applies `agent:implement`, as the org App, to the highest-Priority issue that is `Plan ready` and `Autonomous`, while open agent PRs are under a WIP cap and their review wait is under a ceiling. No agent runs. Off unless `FACTORY_DISPATCH` is `true`. See [Dispatch](#dispatch) |
 | `claude-assist.yml` | `@claude <anything else>` | The general assistant |
 | `release.yml` | push to a release branch | semantic-release, single or multi-module |
@@ -1307,7 +1307,7 @@ tests, a declarative schema drift check, and a lint of the migrations a pull
 request changes. Every one is off until you turn it on. `concurrency`, `paths:`
 and the dispatch-aware draft gate stay with you, same as `pr-checks.yml`.
 
-The job graph has the shape of `pr-checks.yml` (DODI-00056). `Plan` reads the
+The job graph has the shape of `pr-checks.yml`. `Plan` reads the
 inputs and the pull request's file list and emits the lanes this run needs.
 `lanes` runs them, one matrix leg each. `Supabase Checks` is the one row to
 require: a lane that failed or was cancelled fails it, and no lane at all passes
@@ -1372,8 +1372,7 @@ runtime (stack mode, every service a host process), whatever `runtime` says, so
 it needs no Docker daemon and caches only the services the diff uses. Stack mode
 is set for that step alone, so a Docker stack in the same lane keeps working.
 `supabase/config.toml` must be one stack mode accepts, which a native local stack
-needs anyway. dev-standards' `repo-triage-setup` holds the fleet convention it
-checks (`references/declarative-schemas.md`).
+needs anyway.
 
 ```yaml
 jobs:
@@ -1797,7 +1796,7 @@ the caller's `labeled` trigger already covers it.
 
 `judge.yml` gives a pull request a second judge from another model family than
 the agents that wrote it: Grok, run as Grok Bot, acting as the GitHub App
-`dodi-judge` (dev-standards DODI-00065). Grok Bot finds work on its own, through
+`dodi-judge`. Grok Bot finds work on its own, through
 its GitHub connector, and never runs on DODI's runners. This section is the
 contract it writes to.
 
@@ -1833,7 +1832,7 @@ contract it writes to.
 
 The judge App has no statuses permission, so it can never post its own verdict.
 The `factory` merge policy requires `judge / verdict` to be `success` for every
-issue type but Chore, an unset type included (dev-standards DODI-00070), and
+issue type but Chore, an unset type included, and
 `pr-iterate` adds `agent:judge` once the review approves such a head. A repo
 without the `judge.yml` caller gets no verdict, so its non-Chore agent PRs wait
 for a person. Kill switch:
@@ -1879,8 +1878,7 @@ Each run dispatches at most one issue, and the first rule that holds wins:
    so no repo dispatches without a budget. The spend is every `Agent run` notice
    on this month's runs of the repo's agent workflows; an unpriced run (`cost=?`)
    adds nothing, and the reason names how many there were. It is read last,
-   since it opens every such run. A cost breaker never changes a field
-   (DODI-00068).
+   since it opens every such run. A cost breaker never changes a field.
 5. **Pick.** The open issue whose `Triage state` is `required-state` (default
    `Plan ready`, as in issue-implement) and whose `Agent mode` is `Autonomous`,
    highest Priority first (Urgent, High, Medium, Low, then unset), then the

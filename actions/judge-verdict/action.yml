@@ -1,7 +1,7 @@
 # Turn the independent judge's review into the `judge / verdict` status, mark a
 # request pending, or time out requests nobody answered. The rules are in
 # verdict.sh; test.sh covers them. The status and the label removal use the org
-# App token: the judge (`dodi-judge`, dev-standards DODI-00065) has no statuses
+# App token: the judge (`dodi-judge`) has no statuses
 # permission, so it can never post its own verdict.
 name: Judge verdict
 description: Mark an agent:judge request pending, post the judge's verdict on the head, or time out unanswered requests.

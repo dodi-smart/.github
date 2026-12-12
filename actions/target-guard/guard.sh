@@ -33,7 +33,7 @@ set -euo pipefail
 
 # The one place that says who is a bot.
 GATE="$(dirname "${BASH_SOURCE[0]}")/../agent-gate/gate.sh"
-# Renovate only (DODI-00048): it is the bot whose security PRs carry `[SECURITY]`.
+# Renovate only: it is the bot whose security PRs carry `[SECURITY]`.
 # The gate's dependency kind normalises case and the `app/` form; it also counts
 # Dependabot, which the lane does not admit.
 renovate() {

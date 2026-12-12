@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The independent judge's verdict (dodi-smart/dev-standards DODI-00065). Grok Bot,
+# The independent judge's verdict. Grok Bot,
 # acting as the review-only App `dodi-judge`, reviews a PR's head and writes one
 # fenced `dodi-judge-verdict` JSON block in the review body. This script decides
 # whether to trust that review and what `judge / verdict` says. The judge never

@@ -34,7 +34,7 @@
 #              conflict with the base (the fix loop merges the base in; nothing
 #              here asks anyone to rebase), and `review / verdict` approves the head;
 #              when the issue's type is anything but Chore (unset included),
-#              `judge / verdict` must approve the head too (DODI-00071)
+#              `judge / verdict` must approve the head too
 #        hotfix  a security patch on the hotfix lane: the base is the release
 #              branch, actions/target-guard's verdict, derived again here from
 #              the live PR, is `lane`, and no conflict with the base. A person

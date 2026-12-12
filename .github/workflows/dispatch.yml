@@ -4,7 +4,7 @@
 # rules and the caller wrapper are the README's Dispatch section; `factory.sh
 # next` applies them and test.sh covers them. Kill switch: FACTORY_DISPATCH,
 # off unless `true`. Budget: FACTORY_BUDGET_USD, the repo's agent spend in USD
-# a month; unset holds (DODI-00068).
+# a month; unset holds.
 name: Dispatch
 
 on:

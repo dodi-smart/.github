@@ -1316,15 +1316,15 @@ no runner and leaves no row.
 
 | Lane | Runs when | Steps | Runner |
 |---|---|---|---|
-| Database | a database check is on and the pull request touches its paths: `migrations-paths` for types, the seed and the advisors, plus `supabase/tests` for pgTAP, plus `schema-path` and `supabase/config.toml` for the drift check | one CLI install, a throwaway signing key when the config names a missing one, at most one local stack, then each enabled check; a failing check does not stop the next | hosted: on the fleet a job runs in a container on a shared daemon, where `db start` publishes ports on the host and the CLI polls the container |
-| Edge Functions | `deno-dir` is set and the pull request touches it, the root `deno.json`/`deno.jsonc`/`import_map.json`, or `supabase/config.toml` | `deno check`, `deno lint` | light pool on a private repo, hosted otherwise |
+| Database | a database check is on and the pull request touches its paths: `migrations-paths` for types, the seed and the advisors, plus `supabase/tests` for pgTAP, plus `schema-path` and `supabase/config.toml` or `config.jsonc` for the drift check | one CLI install, a throwaway signing key when the config names a missing one, at most one local stack, then each enabled check; a failing check does not stop the next | hosted: on the fleet a job runs in a container on a shared daemon, where `db start` publishes ports on the host and the CLI polls the container |
+| Edge Functions | `deno-dir` is set and the pull request touches it, the root `deno.json`/`deno.jsonc`/`import_map.json`, or `supabase/config.toml` or `config.jsonc` | `deno check`, `deno lint` | light pool on a private repo, hosted otherwise |
 | Migration Lint | `migration-lint` is on and the pull request touches `migrations-path` | squawk over the changed migrations | light pool on a private repo, hosted otherwise |
 
 | Input | Default | Meaning |
 |---|---|---|
 | `cli-version` | *(required)* | Supabase CLI version, pinned exact with a `renovate: datasource=npm depName=supabase` marker tracking the same `supabase` devDependency the repo installs from. Generated types must come from that same CLI or the diff below fails on formatting, not schema. |
 | `types-path` | `""` | Path of the committed generated types. Empty turns the types check off. |
-| `migrations-paths` | `supabase/migrations`, `supabase/seed.sql` | Newline-separated paths (a directory covers what is under it) or globs whose change starts the database checks on a pull request: types and the seed on these, pgTAP also on `supabase/tests`, the drift check also on `schema-path` and `supabase/config.toml`. Blank means no filter. Any event that is not a pull request always runs them. |
+| `migrations-paths` | `supabase/migrations`, `supabase/seed.sql` | Newline-separated paths (a directory covers what is under it) or globs whose change starts the database checks on a pull request: types and the seed on these, pgTAP also on `supabase/tests`, the drift check also on `schema-path` and `supabase/config.toml` or `config.jsonc`. Blank means no filter. Any event that is not a pull request always runs them. |
 | `seed-check` | `false` | Re-apply `supabase/seed.sql` after `db start` to prove it is re-runnable. |
 | `deno-dir` | `""` | Directory of Deno-only source, e.g. `supabase/functions`. Empty turns the Edge Functions lane off. |
 | `pgtap` | `false` | Run `supabase test db` in the Database lane. |
@@ -1335,7 +1335,7 @@ no runner and leaves no row.
 | `migration-lint-excluded-rules` | `""` | squawk rule names to skip, separated by commas or whitespace. Passed as `--exclude`, which replaces `excluded_rules` in the repo's `.squawk.toml`; every other setting in that file (`pg_version`, `assume_in_transaction`, `excluded_paths`) still applies. |
 | `migration-lint-blocking` | `false` | `false` reports findings as warnings and the lane stays green, so the baseline is visible first. `true` fails the lane on any finding. squawk failing to install or run fails it either way. |
 | `schema-drift` | `false` | For a repo whose schema lives in `supabase/schemas` and whose migrations are generated from it: fail when `supabase db schema declarative sync` would write a new migration. Needs CLI 3. A step of the Database lane, always on the native runtime. |
-| `schema-path` | `supabase/schemas` | The declarative schema directory. A change to it, to `migrations-paths` or to `supabase/config.toml` starts the drift check on a pull request. |
+| `schema-path` | `supabase/schemas` | The declarative schema directory. A change to it, to `migrations-paths` or to `supabase/config.toml` or `config.jsonc` starts the drift check on a pull request. |
 | `schema-drift-strict-coverage` | `true` | Pass `--strict-coverage`, so an object the diff engine cannot manage fails the check instead of being left out with a warning. |
 | `deno-version` | `v2.x` | Passed straight to `denoland/setup-deno`. |
 | `timeout-minutes` | `30` | Per lane. |
@@ -1345,10 +1345,11 @@ history. Reading it needs `pull-requests: read` on the token; a caller that
 narrows `permissions:` must keep it, and without it every enabled lane runs
 rather than none. The local stack's Docker images are cached between
 runs under an exact key: CLI version, runner OS and architecture, and a hash of
-`supabase/config.toml` and any `supabase/.temp/*-version`. A pull request's first
-run pulls them, since a cache saved on a pull request is visible to that pull
-request alone. Run these checks on pushes to the default branch as well, and every
-pull request reads what those runs saved.
+the Supabase config (`config.toml` or `config.jsonc`) and any
+`supabase/.temp/*-version`. A pull request's first run pulls them, since a cache
+saved on a pull request is visible to that pull request alone. Run these checks
+on pushes to the default branch as well, and every pull request reads what those
+runs saved.
 
 The Migration Lint lane reads the same file list, installs one pinned squawk binary
 (checked against the release's sha256 digest) into the runner's temp directory,

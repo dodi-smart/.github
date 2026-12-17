@@ -274,7 +274,7 @@ jobs:
       # applies the same file again on every merge, where the second
       # application is the one that fails. Reproduce that here.
       # The URL comes from the start step: a stack-mode project (either runtime,
-      # or a config with `stack = true`) listens on a port the CLI picked.
+      # or a config that turns stack mode on) listens on a port the CLI picked.
       - name: Verify the seed is re-runnable
         if: ${{ !cancelled() && inputs.seed-check && steps.start.outcome == 'success' }}
         env:

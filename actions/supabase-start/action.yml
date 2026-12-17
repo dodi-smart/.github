@@ -114,8 +114,10 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        echo "SUPABASE_EXPERIMENTAL_STACK=1" >> "$GITHUB_ENV"
-        export SUPABASE_EXPERIMENTAL_STACK=1
+        # CLI 3.7 renamed the variable and warns on the old name alone; CLIs
+        # before 3.6 know only the old one. With both set, neither warns.
+        printf 'SUPABASE_EXPERIMENTAL_STACK=1\nSUPABASE_EXPERIMENTAL_STACK_ENABLED=1\n' >> "$GITHUB_ENV"
+        export SUPABASE_EXPERIMENTAL_STACK=1 SUPABASE_EXPERIMENTAL_STACK_ENABLED=1
         if [ "$(id -u)" = 0 ] && [ -z "${SUPABASE_NATIVE_POSTGRES_USER:-}" ]; then
           id supabase >/dev/null 2>&1 || useradd --create-home supabase
           echo "SUPABASE_NATIVE_POSTGRES_USER=supabase" >> "$GITHUB_ENV"
@@ -123,7 +125,8 @@ runs:
         fi
         supabase start --runtime native --preparation on-demand
 
-    # A repo whose config sets `[experimental] stack = true` gets a stack-mode
+    # A repo whose config turns stack mode on (`[experimental] stack = true`, or
+    # `experimental.stack.enabled`, which CLI 3.7 writes) gets a stack-mode
     # project from `db start` too, on ports the CLI picks, so nothing below may
     # assume 54322. Stack mode reports through `--output-format json`; the classic
     # backend through `-o env`.
@@ -149,8 +152,8 @@ runs:
         TAR: ${{ steps.key.outputs.path }}
       run: |
         set -euo pipefail
-        # A stack-mode project (a config with `[experimental] stack = true` on CLI
-        # 2.119+) runs containers whose image reference `docker save` cannot
+        # A stack-mode project (a config that turns stack mode on, CLI 2.119+)
+        # runs containers whose image reference `docker save` cannot
         # resolve, so only references that resolve are saved. The cache is an
         # optimisation: a save that still fails warns and never fails the job.
         images=""

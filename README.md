@@ -251,7 +251,7 @@ Both CLI majors work. The job runs `db push` against `--remote` on CLI 3 and
 `--linked` on CLI 2, because CLI 3 points database commands at the local stack
 by default. Every command that changes the hosted project passes `--yes`, which
 CLI 3 requires when there is no terminal. Before a caller moves to CLI 3, it
-renames `[inbucket]` to `[local_smtp]` in `supabase/config.toml` and checks
+renames `[inbucket]` to `[local_smtp]` in its Supabase config and checks
 `[auth.sms] enable_confirmations`, which CLI 2 applied inverted.
 
 #### Inputs
@@ -443,7 +443,7 @@ Renovate marker, and a bump releases as `chore(deps)`.
 | `actions/wait-for-deployment` | Waits for the frontend host's successful GitHub Deployment of the checked-out commit, or for a route to report its sha. What `supabase-deploy.yml`'s health check calls |
 | `actions/supabase-start` | Starts the local Supabase database with the stack's Docker images restored from the cache, saved on a miss. What both jobs of `supabase-checks.yml` call |
 | `actions/supabase-checks-plan` | The plan job of `supabase-checks.yml`: from the inputs and one read of the pull request's file list, the lanes a run needs (Database, Edge Functions, Migration Lint), each with its runner. A check runs on a change to its own paths only; a list not read in full runs every check that is on. The rules are `plan.sh`, the rows `test.sh` |
-| `actions/supabase-signing-key` | When `supabase/config.toml`'s `[auth] signing_keys_path` names a file a clean checkout lacks (a git-ignored per-developer key), writes a throwaway ES256 development key there with `supabase gen signing-key`, so the config loads. Does nothing without a path, for an `env()` path or an existing file; `[remotes.*]` paths do not count. The Database lane of `supabase-checks.yml` calls it before the stack and the drift check |
+| `actions/supabase-signing-key` | When the Supabase config's `[auth] signing_keys_path` (`supabase/config.jsonc`, which the CLI reads first, else `config.toml`) names a file a clean checkout lacks (a git-ignored per-developer key), writes a throwaway ES256 development key there with `supabase gen signing-key`, so the config loads. Does nothing without a path, for an `env()` path or an existing file; `[remotes.*]` paths do not count. The Database lane of `supabase-checks.yml` calls it before the stack and the drift check |
 | `actions/schema-drift` | Runs `supabase db schema declarative sync --no-apply` (strict coverage by default) on the clean checkout and fails when it writes a migration, printing it to the log and the job summary. Stack mode for its own step only, so it runs on the native runtime with no Docker, and caches the native downloads under its own exact key. What the Database lane of `supabase-checks.yml` calls after `supabase/setup-cli` |
 | `actions/android-distribute` | The steps after a signed Android build: resolves the APK glob (an unsigned APK never counts), attaches every APK to the tag's GitHub Release, and hands one to Firebase App Distribution with the Release body as its notes. What `android-deploy.yml` runs |
 | `actions/zavet-check` | Verifies a repo's `.zavet/` knowledge layer: decision checks, guard trailers, an optional audit, and a comment only on failure. What `zavet-check.yml` and `pr-checks.yml`'s zavet step run. The caller checks out with full history first. `env-file` reuses a job's own setup and install; `comment: false` writes the report to a directory instead of posting it |
@@ -1374,7 +1374,7 @@ to the log and the job summary and fails. It always runs on the CLI's native
 runtime (stack mode, every service a host process), whatever `runtime` says, so
 it needs no Docker daemon and caches only the services the diff uses. Stack mode
 is set for that step alone, so a Docker stack in the same lane keeps working.
-`supabase/config.toml` must be one stack mode accepts, which a native local stack
+The Supabase config must be one stack mode accepts, which a native local stack
 needs anyway.
 
 ```yaml

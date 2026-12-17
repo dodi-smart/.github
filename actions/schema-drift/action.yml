@@ -36,7 +36,10 @@ runs:
 
     - shell: bash
       env:
+        # Both names: CLI 3.7 renamed it and warns on the old one alone, and
+        # CLIs before 3.6 know only the old one.
         SUPABASE_EXPERIMENTAL_STACK: "1"
+        SUPABASE_EXPERIMENTAL_STACK_ENABLED: "1"
         SCHEMA_PATH: ${{ inputs.schema-path }}
         STRICT: ${{ inputs.strict-coverage }}
         ACTION_PATH: ${{ github.action_path }}

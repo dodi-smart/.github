@@ -53,7 +53,11 @@ plan "db/decl/a.sql" DRIFT=true SCHEMA_PATH=db/decl
 expect "schema-path moves the drift trigger" "database"
 plan "supabase/seed.sql" SEED=true
 expect "a seed change starts the seed re-run" "database"
-plan "src/app.ts" TYPES=true PGTAP=true DRIFT=true SEED=true
+plan "supabase/migrations/2_b.sql" ADVISORS=true
+expect "a migration change starts the advisors" "database"
+plan "supabase/tests/a.sql" ADVISORS=true
+expect "a test change does not start the advisors" ""
+plan "src/app.ts" TYPES=true PGTAP=true DRIFT=true SEED=true ADVISORS=true
 expect "an app-only change starts no database check" ""
 plan "src/app.ts" TYPES=true MIGRATIONS_PATHS=$'\n'
 expect "blank migrations-paths is no filter" "database"

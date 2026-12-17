@@ -1,3 +1,10 @@
+## [1.65.1](https://github.com/dodi-smart/.github/compare/v1.65.0...v1.65.1) (2026-12-17)
+
+### 🐛 Bug Fixes
+
+* **supabase-checks:** start the drift check on a supabase/config.jsonc change ([6d01ad9](https://github.com/dodi-smart/.github/commit/6d01ad963b6bd7bb892f23ec47a35b640f06ac90))
+* **supabase-signing-key:** read signing_keys_path from supabase/config.jsonc ([b77a52f](https://github.com/dodi-smart/.github/commit/b77a52fb24ff6052a8f9886ba629fd0e8faff150))
+
 ## [1.65.0](https://github.com/dodi-smart/.github/compare/v1.64.0...v1.65.0) (2026-12-17)
 
 ### ✨ Features

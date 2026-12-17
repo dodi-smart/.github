@@ -1,3 +1,9 @@
+## [1.65.0](https://github.com/dodi-smart/.github/compare/v1.64.0...v1.65.0) (2026-12-17)
+
+### ✨ Features
+
+* **supabase-checks:** add an opt-in database advisors step ([#287](https://github.com/dodi-smart/.github/issues/287)) ([f66ddad](https://github.com/dodi-smart/.github/commit/f66ddadfa6edd2d0a2bad2f63571214ba3398601))
+
 ## [1.64.0](https://github.com/dodi-smart/.github/compare/v1.63.3...v1.64.0) (2026-12-09)
 
 ### ✨ Features

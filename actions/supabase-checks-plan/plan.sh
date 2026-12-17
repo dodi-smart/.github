@@ -4,7 +4,8 @@
 # runner. The rules live here and nowhere else, so test.sh can hold one row each.
 #
 # Inputs, from the environment:
-#   TYPES SEED PGTAP DRIFT LINT   'true' when that check is on
+#   TYPES SEED PGTAP ADVISORS     'true' when that check is on
+#   DRIFT LINT
 #   DENO_DIR                      the Deno source directory; empty is off
 #   MIGRATIONS_PATHS              newline-separated paths that start a database
 #                                 check; blank means no filter
@@ -13,8 +14,8 @@
 #   FILES_PATH COMPLETE           changed-files' `files-path` and `complete`
 #   HOSTED LIGHT                  pick-runner `runner` selectors, as JSON
 #
-# A database check runs on a change to its own paths only: types and the seed
-# on MIGRATIONS_PATHS, pgTAP also on supabase/tests, the drift check also on
+# A database check runs on a change to its own paths only: types, the seed and
+# the advisors on MIGRATIONS_PATHS, pgTAP also on supabase/tests, the drift check also on
 # SCHEMA_PATH and supabase/config.toml. Edge Functions runs on DENO_DIR, the
 # root Deno config or supabase/config.toml; the lint on MIGRATIONS_PATH. Doubt means run, the rule changed-files
 # follows: a list that was not read in full (no pull request, an API error, the
@@ -42,7 +43,7 @@ nofilter=false
 [ -n "$(printf '%s' "$mig" | tr -d '[:space:]')" ] || nofilter=true
 
 db=false
-if on "${TYPES:-}" || on "${SEED:-}"; then
+if on "${TYPES:-}" || on "${SEED:-}" || on "${ADVISORS:-}"; then
   { $nofilter || touched "$mig"; } && db=true
 fi
 if on "${PGTAP:-}"; then

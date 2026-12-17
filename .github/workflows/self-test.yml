@@ -2639,6 +2639,7 @@ jobs:
               bad.append('the lanes must prepare the signing key before the stack starts and before the drift check')
           inputs = doc[True]['workflow_call']['inputs']
           for name, want in (('types-path', ''), ('deno-dir', ''), ('pgtap', False), ('seed-check', False),
+                             ('advisors', False), ('advisors-fail-on', 'error'),
                              ('migration-lint', False), ('migration-lint-blocking', False),
                              ('migrations-path', 'supabase/migrations'), ('migration-lint-excluded-rules', ''),
                              ('schema-drift', False), ('schema-path', 'supabase/schemas'),

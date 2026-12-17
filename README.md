@@ -1303,8 +1303,8 @@ does not. The rest of `.next` is never cached.
 
 `supabase-checks.yml` covers the Supabase-side checks a bun/node `pr-checks.yml`
 run never touches: a Deno edge-function check, a generated-types check, pgTAP
-tests, a declarative schema drift check, and a lint of the migrations a pull
-request changes. Every one is off until you turn it on. `concurrency`, `paths:`
+tests, the database advisors, a declarative schema drift check, and a lint of the
+migrations a pull request changes. Every one is off until you turn it on. `concurrency`, `paths:`
 and the dispatch-aware draft gate stay with you, same as `pr-checks.yml`.
 
 The job graph has the shape of `pr-checks.yml`. `Plan` reads the
@@ -1316,7 +1316,7 @@ no runner and leaves no row.
 
 | Lane | Runs when | Steps | Runner |
 |---|---|---|---|
-| Database | a database check is on and the pull request touches its paths: `migrations-paths` for types and the seed, plus `supabase/tests` for pgTAP, plus `schema-path` and `supabase/config.toml` for the drift check | one CLI install, a throwaway signing key when the config names a missing one, at most one local stack, then each enabled check; a failing check does not stop the next | hosted: on the fleet a job runs in a container on a shared daemon, where `db start` publishes ports on the host and the CLI polls the container |
+| Database | a database check is on and the pull request touches its paths: `migrations-paths` for types, the seed and the advisors, plus `supabase/tests` for pgTAP, plus `schema-path` and `supabase/config.toml` for the drift check | one CLI install, a throwaway signing key when the config names a missing one, at most one local stack, then each enabled check; a failing check does not stop the next | hosted: on the fleet a job runs in a container on a shared daemon, where `db start` publishes ports on the host and the CLI polls the container |
 | Edge Functions | `deno-dir` is set and the pull request touches it, the root `deno.json`/`deno.jsonc`/`import_map.json`, or `supabase/config.toml` | `deno check`, `deno lint` | light pool on a private repo, hosted otherwise |
 | Migration Lint | `migration-lint` is on and the pull request touches `migrations-path` | squawk over the changed migrations | light pool on a private repo, hosted otherwise |
 
@@ -1328,6 +1328,8 @@ no runner and leaves no row.
 | `seed-check` | `false` | Re-apply `supabase/seed.sql` after `db start` to prove it is re-runnable. |
 | `deno-dir` | `""` | Directory of Deno-only source, e.g. `supabase/functions`. Empty turns the Edge Functions lane off. |
 | `pgtap` | `false` | Run `supabase test db` in the Database lane. |
+| `advisors` | `false` | Run `supabase db advisors --type all` in the Database lane, against the local stack after `db start` has applied the migrations, so a table without RLS, an unindexed foreign key or a mutable `search_path` fails the pull request that adds it. Starts on `migrations-paths`, like the types check. Needs a CLI that has `supabase db advisors`; the step says so and fails when it does not. |
+| `advisors-fail-on` | `error` | The lowest advisor level that fails the step: `none`, `info`, `warn` or `error`, passed as `--fail-on`. `none` prints the findings and stays green, for a repo still clearing its baseline. Any other value fails the step before the CLI runs. |
 | `migration-lint` | `false` | Lint the migrations a pull request adds or changes with [squawk](https://squawkhq.com), in the Migration Lint lane. |
 | `migrations-path` | `supabase/migrations` | The one directory the Migration Lint lane lints. Not `migrations-paths` (plural): that is the list of paths whose change starts the Database lane. Only `*.sql` files the pull request added, modified or renamed under this path are linted, so a migration already applied never fails a pull request. |
 | `migration-lint-excluded-rules` | `""` | squawk rule names to skip, separated by commas or whitespace. Passed as `--exclude`, which replaces `excluded_rules` in the repo's `.squawk.toml`; every other setting in that file (`pg_version`, `assume_in_transaction`, `excluded_paths`) still applies. |
@@ -1386,6 +1388,8 @@ jobs:
       seed-check: true
       deno-dir: supabase/functions
       pgtap: true
+      # Fails on an `error` finding; `advisors-fail-on: none` to see a baseline first.
+      advisors: true
       # Opt in advisory first; add `migration-lint-blocking: true` once clean.
       migration-lint: true
       migration-lint-excluded-rules: require-concurrent-index-creation

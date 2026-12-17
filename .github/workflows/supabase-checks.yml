@@ -18,8 +18,8 @@
 # runner and leaves no row. The lanes:
 #
 # - Database: one CLI install and at most one local stack for the generated
-#   types, the seed re-run, pgTAP and the declarative schema drift check, each a
-#   step. Hosted: the self-hosted fleet runs jobs inside containers on a shared
+#   types, the seed re-run, pgTAP, the advisors and the declarative schema drift
+#   check, each a step. Hosted: the self-hosted fleet runs jobs inside containers on a shared
 #   daemon, so `supabase db start` publishes postgres's ports on the host while
 #   the CLI polls the container's own localhost. The native runtime runs no
 #   containers, which removes that reason; moving the lane onto the fleet is a
@@ -64,6 +64,22 @@ on:
           --include-seed` would fail on the second time it runs.
         type: boolean
         default: false
+      advisors:
+        description: >-
+          Run `supabase db advisors --type all` against the local stack once
+          `db start` has applied the migrations, so a table without RLS, an
+          unindexed foreign key or a mutable search_path is caught on the pull
+          request that adds it. Starts on the same paths as the types check.
+          Needs a CLI that has `supabase db advisors`.
+        type: boolean
+        default: false
+      advisors-fail-on:
+        description: >-
+          The lowest advisor level that fails the step: `none`, `info`, `warn`
+          or `error`. Passed as `--fail-on`. `none` prints the findings and
+          stays green, for a repo still clearing its baseline.
+        type: string
+        default: error
       deno-dir:
         description: >-
           Directory of Deno-only source, e.g. `supabase/functions`. Empty turns
@@ -185,6 +201,7 @@ jobs:
           types: ${{ inputs.types-path != '' }}
           seed-check: ${{ inputs.seed-check }}
           pgtap: ${{ inputs.pgtap }}
+          advisors: ${{ inputs.advisors }}
           schema-drift: ${{ inputs.schema-drift }}
           migration-lint: ${{ inputs.migration-lint }}
           deno-dir: ${{ inputs.deno-dir }}
@@ -247,7 +264,7 @@ jobs:
 
       - name: Start Supabase (local)
         id: start
-        if: matrix.lane == 'database' && (inputs.types-path != '' || inputs.seed-check || inputs.pgtap)
+        if: matrix.lane == 'database' && (inputs.types-path != '' || inputs.seed-check || inputs.pgtap || inputs.advisors)
         uses: dodi-smart/.github/actions/supabase-start@v1
         with:
           runtime: ${{ inputs.runtime }}
@@ -313,6 +330,26 @@ jobs:
       - name: Run pgTAP suite
         if: ${{ !cancelled() && inputs.pgtap && steps.start.outcome == 'success' }}
         run: supabase test db --debug
+
+      # Local is the CLI's default target, and a native start leaves stack mode
+      # on for the job, so this reads the stack the start step brought up with
+      # every migration applied. The level is checked here, not left to the CLI,
+      # so a typo fails with the accepted values instead of a usage dump.
+      - name: Run the database advisors
+        if: ${{ !cancelled() && inputs.advisors && steps.start.outcome == 'success' }}
+        env:
+          FAIL_ON: ${{ inputs.advisors-fail-on }}
+        run: |
+          set -euo pipefail
+          case "$FAIL_ON" in
+            none|info|warn|error) ;;
+            *) echo "::error::advisors-fail-on must be none, info, warn or error, got: $FAIL_ON"; exit 1 ;;
+          esac
+          if ! supabase db advisors --help > /dev/null 2>&1; then
+            echo "::error::this Supabase CLI has no 'db advisors' command; raise cli-version or turn advisors off"
+            exit 1
+          fi
+          supabase db advisors --type all --fail-on "$FAIL_ON"
 
       # Always native, whatever `runtime` says: the action runs the sync's
       # throwaway databases in stack mode for its own step, with no Docker.

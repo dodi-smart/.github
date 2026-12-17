@@ -11,10 +11,11 @@
 #   Docker daemon, or only a shared one it cannot publish ports through. Postgres
 #   starts at once and other services on first request. The downloads land in
 #   one directory, which is what gets cached. Stack mode rejects some settings in
-#   the local sections of `supabase/config.toml` (auth email `content_path` is
-#   the usual one; it is accepted under `[remotes.*]`). It needs CLI 2.119 or
-#   later; generated types depend on the CLI version, not the runtime, so a repo
-#   whose committed types came from an older CLI regenerates them when it bumps.
+#   the local sections of the Supabase config, `supabase/config.toml` or
+#   `config.jsonc` (auth email `content_path` is the usual one; it is accepted
+#   under `[remotes.*]`). It needs CLI 2.119 or later; generated types depend on
+#   the CLI version, not the runtime, so a repo whose committed types came from
+#   an older CLI regenerates them when it bumps.
 #
 # Run it after `supabase/setup-cli`: the key names the CLI, which is what picks
 # the image tags and the native service versions.
@@ -22,8 +23,9 @@
 # The key is exact, with no `restore-keys`. A near miss would load images or
 # services the CLI no longer asks for, and a cache that quietly serves stale ones
 # is worse than a cold download. What picks them: the CLI version, the runtime,
-# `supabase/config.toml` (the postgres major version, and which services are on),
-# and the pins `supabase link` writes to `supabase/.temp/*-version`.
+# the Supabase config, `config.toml` or `config.jsonc` (the postgres major
+# version, and which services are on), and the pins `supabase link` writes to
+# `supabase/.temp/*-version`.
 #
 # With `docker`, only the images of the containers `db start` launched are saved;
 # anything a later step pulls is pulled as before. With `native`, everything the
@@ -59,7 +61,7 @@ runs:
           *) echo "::error::runtime must be docker or native, got: $RUNTIME"; exit 1 ;;
         esac
         cli="$(supabase --version)"
-        pins="$({ cat supabase/config.toml supabase/.temp/*-version 2>/dev/null || true; } | sha256sum | cut -c1-16)"
+        pins="$({ cat supabase/config.toml supabase/config.jsonc supabase/.temp/*-version 2>/dev/null || true; } | sha256sum | cut -c1-16)"
         # Native downloads services on first use, so jobs that use different
         # services fill different caches; the job name keeps them apart.
         if [ "$RUNTIME" = native ]; then

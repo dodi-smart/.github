@@ -51,8 +51,8 @@ on:
           Newline-separated paths whose change starts the database checks on a
           pull request: types and the seed on these, pgTAP also on
           `supabase/tests`, the drift check also on `schema-path` and
-          `supabase/config.toml`. Blank means no filter. Any event that is not a
-          pull request ignores this and always runs them.
+          `supabase/config.toml` or `config.jsonc`. Blank means no filter. Any
+          event that is not a pull request ignores this and always runs them.
         type: string
         default: |
           supabase/migrations

@@ -49,6 +49,10 @@ plan "supabase/schemas/10_a.sql" DRIFT=true
 expect "a schema change starts the drift check" "database"
 plan "supabase/config.toml" DRIFT=true
 expect "a config change starts the drift check" "database"
+plan "supabase/config.jsonc" DRIFT=true
+expect "a config.jsonc change (CLI 3.7+) starts the drift check" "database"
+plan "supabase/config.jsonc" TYPES=true PGTAP=true SEED=true
+expect "a config change starts no other database check" ""
 plan "db/decl/a.sql" DRIFT=true SCHEMA_PATH=db/decl
 expect "schema-path moves the drift trigger" "database"
 plan "supabase/seed.sql" SEED=true
@@ -71,6 +75,8 @@ plan "deno.json" DENO_DIR=supabase/functions
 expect "a root Deno config change starts Edge Functions" "deno"
 plan "supabase/config.toml" DENO_DIR=supabase/functions
 expect "a config change starts Edge Functions (its import maps)" "deno"
+plan "supabase/config.jsonc" DENO_DIR=supabase/functions
+expect "a config.jsonc change starts Edge Functions too" "deno"
 plan "db/m/1.sql" LINT=true MIGRATIONS_PATH=db/m
 expect "the lint follows migrations-path" "migration-lint"
 

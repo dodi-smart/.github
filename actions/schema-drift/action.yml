@@ -5,8 +5,8 @@
 # It owns its native runtime: stack mode for its own step only, so a Docker
 # stack the job started keeps answering the steps before and after it, and the
 # service downloads cached under an exact key (CLI version, OS, architecture, a
-# hash of `supabase/config.toml` and `supabase/.temp/*-version`), with no
-# `restore-keys`, the rule `supabase-start` follows.
+# hash of `supabase/config.toml`, `config.jsonc` and `supabase/.temp/*-version`),
+# with no `restore-keys`, the rule `supabase-start` follows.
 name: Schema drift
 description: Fail when the committed migrations do not match the declarative schema, on the CLI's native runtime.
 
@@ -26,7 +26,7 @@ runs:
       run: |
         set -euo pipefail
         command -v supabase > /dev/null || { echo "::error::schema-drift needs the Supabase CLI on PATH; run supabase/setup-cli first"; exit 1; }
-        pins="$({ cat supabase/config.toml supabase/.temp/*-version 2>/dev/null || true; } | sha256sum | cut -c1-16)"
+        pins="$({ cat supabase/config.toml supabase/config.jsonc supabase/.temp/*-version 2>/dev/null || true; } | sha256sum | cut -c1-16)"
         echo "key=supabase-native-drift-v1-${RUNNER_OS}-${RUNNER_ARCH}-$(supabase --version)-${pins}" >> "$GITHUB_OUTPUT"
 
     - uses: actions/cache@v6

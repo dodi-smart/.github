@@ -20,6 +20,10 @@ inputs:
   permissions:
     description: >-
       Space-separated `name:level` pairs, e.g. "contents:write pull-requests:write".
+      Known names: contents, pull-requests, statuses, issues, checks, actions,
+      and members (the org's, to read a team's membership). An App that has
+      not been granted members still gets its token: the mint is retried
+      without it, with a warning, and `members` comes back "false".
       Empty means every permission the App holds, which a push past the org
       rulesets needs. Narrow it whenever the step only labels, comments or merges.
     default: ''
@@ -40,13 +44,16 @@ inputs:
 outputs:
   token:
     description: 'The installation token, or empty when no App is configured'
-    value: ${{ steps.mint.outputs.token }}
+    value: ${{ steps.out.outputs.token }}
   app-slug:
     description: "The App's slug, so its login is `<slug>[bot]`. Empty when no App is configured."
-    value: ${{ steps.mint.outputs.app-slug }}
+    value: ${{ steps.out.outputs.app-slug }}
   login:
     description: "The App's login, `<slug>[bot]`: the creator of the statuses it posts. Empty when no App is configured."
-    value: ${{ steps.mint.outputs.app-slug && format('{0}[bot]', steps.mint.outputs.app-slug) || '' }}
+    value: ${{ steps.out.outputs.app-slug && format('{0}[bot]', steps.out.outputs.app-slug) || '' }}
+  members:
+    description: '"false" when members was asked for and the App has not been granted it, so the token was minted without it; empty otherwise'
+    value: ${{ steps.out.outputs.members }}
 
 runs:
   using: composite
@@ -68,13 +75,16 @@ runs:
           repos=$(printf '%s\n' "$THIS" "${more[@]}" | sed '/^$/d' | sort -u | paste -sd, -)
         fi
         echo "repos=$repos" >> "$GITHUB_OUTPUT"
-        for p in contents pull-requests statuses issues checks actions; do
+        for p in contents pull-requests statuses issues checks actions members; do
           level=$(tr ' ' '\n' <<<"$PERMISSIONS" | sed -n "s/^$p://p" | head -n 1)
           echo "$p=$level" >> "$GITHUB_OUTPUT"
         done
 
+    # Members is an org permission an App may not hold yet. Asking for one it
+    # lacks fails the whole mint, so that mint may fail and is retried below.
     - id: mint
       if: inputs.client-id != ''
+      continue-on-error: ${{ steps.perms.outputs.members != '' }}
       # Unnarrowed when `permissions` is empty, on purpose: see the input.
       # jactionlint ignore=github-app
       uses: actions/create-github-app-token@v3
@@ -89,3 +99,37 @@ runs:
         permission-issues:        ${{ steps.perms.outputs.issues }}
         permission-checks:        ${{ steps.perms.outputs.checks }}
         permission-actions:       ${{ steps.perms.outputs.actions }}
+        permission-members:       ${{ steps.perms.outputs.members }}
+
+    - id: retry
+      if: steps.mint.outcome == 'failure'
+      # jactionlint ignore=github-app
+      uses: actions/create-github-app-token@v3
+      with:
+        client-id:    ${{ inputs.client-id }}
+        private-key:  ${{ inputs.private-key }}
+        owner:        ${{ github.repository_owner }}
+        repositories: ${{ steps.perms.outputs.repos }}
+        permission-contents:      ${{ steps.perms.outputs.contents }}
+        permission-pull-requests: ${{ steps.perms.outputs.pull-requests }}
+        permission-statuses:      ${{ steps.perms.outputs.statuses }}
+        permission-issues:        ${{ steps.perms.outputs.issues }}
+        permission-checks:        ${{ steps.perms.outputs.checks }}
+        permission-actions:       ${{ steps.perms.outputs.actions }}
+
+    # One answer from the two mints, so the outputs read one step.
+    - id: out
+      if: inputs.client-id != ''
+      shell: bash
+      env:
+        MINTED:   ${{ steps.mint.outcome }}
+        TOKEN:    ${{ steps.mint.outputs.token || steps.retry.outputs.token }}
+        APP_SLUG: ${{ steps.mint.outputs.app-slug || steps.retry.outputs.app-slug }}
+      run: |
+        set -euo pipefail
+        members=''
+        if [ "$MINTED" = failure ]; then
+          members=false
+          echo "::warning title=app-token::the App could not be given the members permission it was asked for, so the token is minted without it. Grant the App the organization's Members permission (read)."
+        fi
+        { echo "token=$TOKEN"; echo "app-slug=$APP_SLUG"; echo "members=$members"; } >> "$GITHUB_OUTPUT"

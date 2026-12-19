@@ -27,6 +27,17 @@ inputs:
       the `body` output (and in `body-file` when given). For a caller that
       reads a value it stored in its comment.
     default: 'false'
+  id:
+    description: >-
+      The comment's id, when a `read` step in the same job already found it.
+      Skips the second lookup; empty looks it up.
+    default: ''
+  author:
+    description: >-
+      Only a comment by this bot counts (its login, `[bot]` optional; app-token's
+      app-slug). Empty: any bot's. Set it when the comment holds state: any
+      workflow can post as github-actions[bot] with the same marker
+    default: ''
   number:
     description: 'Pull request or issue number'
     required: true
@@ -44,6 +55,9 @@ outputs:
   id:
     description: 'Comment id'
     value: ${{ steps.sticky.outputs.id }}
+  node-id:
+    description: "The comment's GraphQL node id (`read`)"
+    value: ${{ steps.sticky.outputs.node-id }}
   url:
     description: 'Comment URL'
     value: ${{ steps.sticky.outputs.url }}
@@ -61,6 +75,8 @@ runs:
         BODY_FILE: ${{ inputs.body-file }}
         DELETE:    ${{ inputs.delete }}
         READ:      ${{ inputs.read }}
+        ID:        ${{ inputs.id }}
+        AUTHOR:    ${{ inputs.author }}
         NUMBER:    ${{ inputs.number }}
         REPO:      ${{ inputs.repository }}
         GH_TOKEN:  ${{ inputs.token }}

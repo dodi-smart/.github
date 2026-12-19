@@ -1,0 +1,143 @@
+# A task list in a comment, read as state, and the pull request checklist built
+# on it. Thin wrapper; tasks.sh parses a task list and checklist.sh has the
+# checklist's rules. No checkout: every input is a payload or an API read.
+name: Task list
+description: Parse a comment's task list by hidden item ids, or build the pull request checklist and grade its comment from the comment's edit history.
+
+inputs:
+  command:
+    description: >-
+      parse: `body` to `items`. checklist: build the list for `level` and
+      `phase`, grade the comment `comment-id` (none yet: a new one) from its
+      edit history, read the facts, and render it again.
+    required: true
+  body:
+    description: 'The comment body (parse)'
+    default: ''
+  level:
+    description: 'L0 | L1 | L2 | L3, from actions/pr-level'
+    default: ''
+  reasons:
+    description: "pr-level's reasons, shown under the heading"
+    default: ''
+  phase:
+    description: 'pre (before merge) | post (after merge)'
+    default: 'pre'
+  author:
+    description: 'The pull request author: the one person who submits the author section, and never the reviewer one'
+    default: ''
+  comment-id:
+    description: 'The checklist comment to grade; empty when there is none yet'
+    default: ''
+  comment-node-id:
+    description: "The comment's GraphQL node id, which saves a read (sticky-comment's node-id, or github.event.comment.node_id)"
+    default: ''
+  app-slug:
+    description: "app-token's app-slug: the checklist comment counts only when this App wrote it (checklist)"
+    default: ''
+  members:
+    description: >-
+      app-token's members output. "false": the token cannot read the review
+      team, so the reviewer section is submitted by anyone but the author with
+      write access, and the comment says so
+    default: ''
+  properties:
+    description: "The repository's custom properties as JSON (github.event.repository.custom_properties), whose `review_team` names the team that submits the reviewer section; empty reads them from the repository. No team: any person but the author submits it"
+    default: ''
+  labels:
+    description: "JSON array of the pull request's label names, for `when.label`"
+    default: '[]'
+  issue-type:
+    description: "The linked issue's type, for `when.type`"
+    default: ''
+  issue:
+    description: 'The linked issue number, for issue-linked'
+    default: ''
+  files-path:
+    description: "pr-level's (or changed-files') files-path, for `when.paths`"
+    default: ''
+  pr-path:
+    description: "pr-level's pr-path, the pull request object the script's items read"
+    default: ''
+  mention:
+    description: 'A login the post-merge comment addresses, without the @ (phase post)'
+    default: ''
+  override:
+    description: "The repository's checklist override, a path in the repository, read from the pull request's base branch"
+    default: '.github/pr-checklist.yml'
+  required-check:
+    description: 'The check run the checks-green item reads, as merge-gate names it'
+    default: 'checks / PR Checks'
+  repository:
+    description: 'owner/repo'
+    default: ${{ github.repository }}
+  token:
+    description: >-
+      Reads the pull request, its commits and check runs, the override, the
+      comment's edit history, and the review team's members (the org App's
+      token with Members: read, when a team is set)
+    default: ${{ github.token }}
+  yq-version:
+    description: 'mikefarah yq release to install when it is missing (checklist); the same pin as zavet-check'
+    default: 'v4.53.3'
+
+outputs:
+  items:
+    description: 'parse: {"<id>": {checked, text}}. checklist: the items rendered, with their fields'
+    value: ${{ steps.run.outputs.items }}
+  body-path:
+    description: 'A file holding the comment body to write, without the sticky marker (checklist)'
+    value: ${{ steps.run.outputs.body-path }}
+  changed:
+    description: '"true" when body-path should be written: it differs from the comment, or there is none yet (checklist)'
+    value: ${{ steps.run.outputs.changed }}
+  result:
+    description: >-
+      The checklist for a gate (checklist): {phase, level, items, ticked, open,
+      complete, history, roles: {<role>: {items, submitted, submitted_by,
+      submitted_at}}}
+    value: ${{ steps.run.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    # mikefarah yq reads the checklist YAML; install-yq.sh has why that one.
+    - if: inputs.command == 'checklist'
+      shell: bash
+      env:
+        YQ: ${{ inputs.yq-version }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: '"$ACTION_PATH/../zavet-check/install-yq.sh" "$YQ" >> "$GITHUB_PATH"'
+
+    - id: run
+      shell: bash
+      env:
+        COMMAND:   ${{ inputs.command }}
+        BODY:      ${{ inputs.body }}
+        LEVEL:     ${{ inputs.level }}
+        REASONS:   ${{ inputs.reasons }}
+        PHASE:     ${{ inputs.phase }}
+        AUTHOR:    ${{ inputs.author }}
+        COMMENT_ID: ${{ inputs.comment-id }}
+        COMMENT_NODE_ID: ${{ inputs.comment-node-id }}
+        PROPERTIES: ${{ inputs.properties }}
+        APP_SLUG:  ${{ inputs.app-slug }}
+        MEMBERS:   ${{ inputs.members }}
+        LABELS:    ${{ inputs.labels }}
+        TYPE:      ${{ inputs.issue-type }}
+        ISSUE:     ${{ inputs.issue }}
+        FILES_PATH: ${{ inputs.files-path }}
+        PR_PATH:   ${{ inputs.pr-path }}
+        MENTION:   ${{ inputs.mention }}
+        OVERRIDE:  ${{ inputs.override }}
+        REQUIRED_CHECK: ${{ inputs.required-check }}
+        REPO:      ${{ inputs.repository }}
+        GH_TOKEN:  ${{ inputs.token }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        case "$COMMAND" in
+          parse)     echo "items=$(printf '%s' "$BODY" | "$ACTION_PATH/tasks.sh" parse | jq -c .)" >> "$GITHUB_OUTPUT" ;;
+          checklist) "$ACTION_PATH/checklist.sh" run ;;
+          *) echo "::error::unknown command '$COMMAND' (parse | checklist)"; exit 1 ;;
+        esac

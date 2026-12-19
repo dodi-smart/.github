@@ -1,0 +1,175 @@
+# The default pull request checklist. pr-checklist.yml renders the items for a
+# pull request's level into the `pr-checklist` comment (phase pre) and, after the
+# merge, the `post-merge` comment (phase post).
+#
+# A repository changes it in `.github/pr-checklist.yml`, read from the pull
+# request's base branch so a pull request cannot loosen its own list:
+#
+#   add:                        # new items, same fields; an existing id is replaced
+#     - id: store-listing
+#       text: Store listing updated
+#       phase: post
+#       levels: [L2, L3]
+#   remove: [screenshots]       # ids to drop
+#   levels:                     # ids whose levels change
+#     monitors-quiet: [L3]
+#
+# Fields:
+#   id         stable, [A-Za-z0-9._-]; the comment finds a box by it.
+#              submit-* and reopen-* are the sections' own boxes
+#   text       one line
+#   phase      pre (before merge) | post (after merge)
+#   levels     the levels that get it, L0 to L3
+#   when       optional; every key given must hold:
+#                paths  ERE, any changed file matches
+#                label  ERE, any label on the pull request matches
+#                type   the linked issue's type, one name or a list
+#   who        author | reviewer | anyone: the section it is in, which counts
+#              once someone that role allows ticks its submit box
+#   verify     an automatic check that ticks it, in the script's own section
+#              (checks-green, title-conventional, issue-linked, commit-shape,
+#              screenshots); agent, which a read-only agent pass may tick next
+#              to the person; or none
+#   mandatory  true: an open box holds the merge once the gate reads it
+#
+# An item for the reviewer is never ticked by a script or an agent: its verify
+# is read as none. An unknown verify is read as none too.
+
+items:
+  # Before merge. L0 gets 2, L1 4, L2 7 and L3 10, plus the conditional ones.
+  - id: checks-green
+    text: The required checks are green on the head commit
+    phase: pre
+    levels: [L0, L1, L2, L3]
+    who: anyone
+    verify: checks-green
+    # Shown, never held on: no event fires when the checks finish, so the box
+    # lags until the next run. The rulesets and the gate read the check itself.
+    mandatory: false
+  - id: title-conventional
+    text: The title is a conventional commit header
+    phase: pre
+    levels: [L0, L1, L2, L3]
+    who: author
+    verify: title-conventional
+    mandatory: true
+  - id: issue-linked
+    text: The description closes the issue it implements
+    phase: pre
+    levels: [L1, L2, L3]
+    who: author
+    verify: issue-linked
+    mandatory: true
+  - id: commit-shape
+    text: One conventional commit, squashed before merge
+    phase: pre
+    levels: [L1, L2, L3]
+    who: author
+    verify: commit-shape
+    mandatory: true
+  - id: smoke-fresh
+    text: Smoke evidence is published for the current head
+    phase: pre
+    levels: [L2, L3]
+    who: author
+    verify: none
+    mandatory: true
+  - id: smoke-opened
+    text: The reviewer opened the smoke report
+    phase: pre
+    levels: [L2, L3]
+    who: reviewer
+    verify: none
+    mandatory: true
+  - id: screenshots
+    text: Screenshots are in the description, or it says "No UI change"
+    phase: pre
+    levels: [L2, L3]
+    who: author
+    verify: screenshots
+    mandatory: true
+  - id: rollback-path
+    text: The description says how to roll this back
+    phase: pre
+    levels: [L3]
+    who: author
+    verify: none
+    mandatory: true
+  - id: migration-rehearsed
+    text: The migration was rehearsed on a copy of real data
+    phase: pre
+    levels: [L3]
+    when: { paths: '(^|/)migrations?/|(^|/)supabase/schemas/' }
+    who: author
+    verify: none
+    mandatory: true
+  - id: security-closed
+    text: Security findings are closed, or waived with an owner named
+    phase: pre
+    levels: [L3]
+    who: author
+    verify: none
+    mandatory: true
+
+  # Before merge, only when the change calls for them.
+  - id: workflow-reviewed
+    text: A reviewer read the workflow change line by line
+    phase: pre
+    levels: [L0, L1, L2, L3]
+    when: { paths: '^\.github/workflows/' }
+    who: reviewer
+    verify: none
+    mandatory: true
+  - id: env-documented
+    text: New or changed environment variables are documented
+    phase: pre
+    levels: [L1, L2, L3]
+    when: { paths: '(^|/)\.env[^/]*$|(^|/)env\.(ts|js|mjs)$' }
+    who: author
+    verify: none
+    mandatory: true
+
+  # After merge. They hold nothing; the comment keeps them in view.
+  - id: staging-verified
+    text: Deployed to staging and checked there
+    phase: post
+    levels: [L1, L2, L3]
+    who: anyone
+    verify: none
+    mandatory: true
+  - id: migration-applied
+    text: The migration is applied
+    phase: post
+    levels: [L0, L1, L2, L3]
+    when: { paths: '(^|/)migrations?/|(^|/)supabase/schemas/' }
+    who: anyone
+    verify: none
+    mandatory: true
+  - id: issue-moved
+    text: The issue is closed or moved to its next state
+    phase: post
+    levels: [L1, L2, L3]
+    who: anyone
+    verify: none
+    mandatory: false
+  - id: monitors-quiet
+    text: Errors and monitors were quiet for an hour after the deploy
+    phase: post
+    levels: [L2, L3]
+    who: anyone
+    verify: none
+    mandatory: false
+  - id: client-informed
+    text: The client is told, when the issue came from one
+    phase: post
+    levels: [L1, L2, L3]
+    who: anyone
+    verify: none
+    mandatory: false
+  - id: staging-smoke
+    text: A smoke test passed on staging
+    phase: post
+    levels: [L3]
+    who: anyone
+    verify: none
+    mandatory: true

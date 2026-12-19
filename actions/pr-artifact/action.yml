@@ -1,0 +1,62 @@
+# Publish a file as a pull request artifact, upserted by name and bound to the
+# head commit. Thin wrapper; the endpoint's behaviour and the reasoning are in
+# publish.sh. It never fails the job: an artifact is a view, so the caller's
+# sticky comment always carries the summary and the link, published or not.
+name: PR artifact
+description: Upsert a pull request artifact by name, bound to the head commit, with retries and a size check. Never fails the job.
+
+inputs:
+  name:
+    description: 'The artifact name, the upsert key. Letters, digits, dot, dash and underscore.'
+    required: true
+  file:
+    description: 'The file to publish. HTML must inline its images as data: URIs; the org App cannot attach media.'
+    required: true
+  type:
+    description: 'embedded_html | generic. Empty: .html and .htm are embedded_html, everything else generic (Markdown).'
+    default: ''
+  commit:
+    description: "The pull request's head sha. Every version is bound to it, so a later push marks it outdated."
+    default: ${{ github.event.pull_request.head.sha }}
+  number:
+    description: 'Pull request number'
+    default: ${{ github.event.pull_request.number || github.event.issue.number }}
+  repository:
+    description: 'owner/repo'
+    default: ${{ github.repository }}
+  token:
+    description: >-
+      Publishes the artifact; needs pull-requests: write. Pass the org App's
+      token: a PUT by name matches only the same identity's artifacts, so a
+      second publisher would make a duplicate rather than a new version.
+    required: true
+
+outputs:
+  published:
+    description: '"true" when the artifact was written'
+    value: ${{ steps.publish.outputs.published }}
+  number:
+    description: "The artifact's number on the pull request, empty when not published"
+    value: ${{ steps.publish.outputs.number }}
+  url:
+    description: '<server>/<repo>/pull/<n>/artifacts/<number>, empty when not published'
+    value: ${{ steps.publish.outputs.url }}
+  why:
+    description: 'Why it was not published, one line; empty when it was'
+    value: ${{ steps.publish.outputs.why }}
+
+runs:
+  using: composite
+  steps:
+    - id: publish
+      shell: bash
+      env:
+        GH_TOKEN:    ${{ inputs.token }}
+        REPO:        ${{ inputs.repository }}
+        PR:          ${{ inputs.number }}
+        NAME:        ${{ inputs.name }}
+        FILE:        ${{ inputs.file }}
+        TYPE:        ${{ inputs.type }}
+        COMMIT:      ${{ inputs.commit }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: '"$ACTION_PATH/publish.sh"'

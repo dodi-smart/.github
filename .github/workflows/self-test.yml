@@ -1628,6 +1628,15 @@ jobs:
           for rule in ['RULE 0b', 'RULE 1,', 'RULE 2,', 'RULE 3,', 'RULE 4,', 'RULE 5,', 'RULE 6,']:
               if sh.index(rule) < nt:
                   bad.append('gate.sh evaluates ' + rule + ' before the kill switch')
+          # Every run that proceeds goes through go(), which reads the live
+          # kill switch and then judges the sender on a public repo, so no path
+          # can proceed for a stranger. A second `proceed=true` would bypass both.
+          body = sh[sh.index('go() {'):]
+          body = body[:body.index('\n}\n')]
+          if sh.count('echo "proceed=true"') != 1 or 'echo "proceed=true"' not in body:
+              bad.append('gate.sh writes proceed=true outside go()')
+          if not (0 <= body.find('live_no_touch') < body.find('outsider_check') < body.find('proceed=true')):
+              bad.append('go() must call live_no_touch, then outsider_check, before it proceeds')
           if bad:
               sys.exit('::error::' + '; '.join(bad))
           print('agent gates filter on the payload, report their selector and check agent:no-touch first')

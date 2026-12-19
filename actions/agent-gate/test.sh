@@ -168,6 +168,10 @@ mkdir "$TMP/bin"
 cat > "$TMP/bin/gh" <<'FAKE'
 #!/usr/bin/env bash
 echo "$*" >> "$FAKE_GH_LOG"
+case "$*" in
+  *"/collaborators/"*) [ "${FAKE_GH_PERMISSION:-}" = "FAIL" ] && exit 1
+                       printf '%s' "${FAKE_GH_PERMISSION:-}"; exit 0 ;;
+esac
 [ "$FAKE_GH_LABELS" = "FAIL" ] && exit 1
 printf '%s' "$FAKE_GH_LABELS"
 FAKE
@@ -199,6 +203,54 @@ live_ false "payload no-touch makes no gh call"       '["agent:no-touch"]' '' '[
 live_ true  "no number makes no gh call"              '["bug"]' ''  '["agent:no-touch"]'       no  0
 live_ false "override number is used"                 '["bug"]' 9   '["agent:no-touch"]'       no  1
 if ! grep -q '/issues/9/labels' "$TMP/gh.log"; then echo "  FAIL override number not queried"; fail=$((fail+1)); fi
+
+echo "== public repo: only members and writers may start an agent =="
+# Org secrets reach public repos, so a stranger's issue, comment or review must
+# never start a run. The sender authors the event's item (the comment on an
+# issue_comment, else the issue); the issue itself is a stranger's. The fake gh
+# answers the permission read from $FAKE_GH_PERMISSION. EV, ACT, LBLS and LBL
+# override the event (default: an issue opened).
+# $1 want, $2 desc, $3 private, $4 sender, $5 sender type, $6 the sender's
+# author_association, $7 permission answer, $8 want permission reads
+pub_() {
+  local item=issue; [ "${EV:-issues}" = issue_comment ] && item=comment
+  jq -n --argjson p "$3" --arg s "$4" --arg t "$5" --arg a "$6" --arg item "$item" '{
+      repository: {private: $p},
+      sender: (if $s == "" then null else {login: $s, type: $t} end),
+      issue: {user: {login: "stranger"}, author_association: "NONE"}
+    } | .[$item] = {user: {login: $s}, author_association: $a}' > "$TMP/public.json"
+  : > "$TMP/gh.log"
+  PATH="$TMP/bin:$PATH" FAKE_GH_LOG="$TMP/gh.log" FAKE_GH_LABELS='[]' FAKE_GH_PERMISSION="$7" \
+  REPO=o/r GITHUB_EVENT_PATH="$TMP/public.json" \
+    case_ "$1" "$2" "${LBLS:-[]}" "${EV:-issues}" "${ACT-opened}" "${LBL:-}" agent:triage stranger false \
+      '@claude triage' 'triage plan' allow false ''
+  local calls; calls=$(grep -c '/collaborators/' "$TMP/gh.log")
+  [ "$calls" = "$8" ] || { echo "  FAIL   ^ made $calls permission reads, wanted $8"; fail=$((fail+1)); }
+}
+pub_ false "stranger opens an issue"              false stranger User NONE         read     1
+pub_ false "stranger, not even read"              false stranger User NONE         none     1
+pub_ false "permission read fails: stop"          false stranger User NONE         FAIL     1
+EV=issue_comment ACT=created \
+pub_ false "stranger comments @claude triage"     false stranger User NONE         read     1
+LBLS='["agent:triage"]' ACT=labeled LBL=agent:triage \
+pub_ false "triage collaborator labels it"        false helper   User NONE         triage   1
+pub_ false "read-only collaborator"               false helper   User COLLABORATOR read     1
+pub_ true  "org member opens an issue"            false member   User MEMBER       ''       0
+pub_ true  "org owner opens an issue"             false owner    User OWNER        ''       0
+EV=issue_comment ACT=created \
+pub_ true  "member comments on a stranger's issue" false member  User MEMBER       ''       0
+pub_ true  "collaborator with write"              false writer   User COLLABORATOR write    1
+pub_ true  "maintainer"                           false keeper   User NONE         maintain 1
+LBLS='["agent:triage"]' ACT=labeled LBL=agent:triage \
+pub_ true  "admin labels a stranger's issue"      false admin    User NONE         admin    1
+pub_ true  "an App is left to rule 2"             false 'renovate[bot]' Bot NONE   none     0
+EV=schedule ACT='' \
+pub_ true  "no sender (a schedule)"               false ''       ''   ''           none     0
+pub_ true  "private repo: no read, as before"     true  stranger User NONE         read     0
+LBLS='["agent:no-touch"]' \
+pub_ false "no-touch first: no permission read"   false stranger User NONE         read     0
+LBLS='["bug"]' ACT=labeled LBL=bug \
+pub_ false "a run that stops anyway reads nothing" false helper  User NONE         read     0
 
 echo "== kind: the one dependency-bot list, read by other scripts =="
 kind_() {

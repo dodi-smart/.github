@@ -28,8 +28,31 @@ live_no_touch() {
     echo "::warning title=agent-gate::could not read the live labels of #$number, so agent:no-touch was judged from the event payload only"
   fi
 }
+# On a public repo anyone can open an issue, comment or review, and org secrets
+# shared with every repo reach it. So there a run proceeds only when the event's
+# sender (author, commenter, reviewer or label applier) is an org member or has
+# write access. Private repos, sender-less events (a schedule) and Apps pass;
+# rule 2 judges bots. A failed read stops. See AGENTS.md for the why.
+outsider_check() {
+  local ev="${GITHUB_EVENT_PATH:-}" facts public sender type assoc perm
+  [ -n "$ev" ] && [ -f "$ev" ] || return 0
+  # Joined on `|`, not a tab: read collapses adjacent tabs, shifting empty fields.
+  facts="$(jq -r '.sender.login as $s | [
+      (.repository.private == false), ($s // ""), (.sender.type // ""),
+      ([.comment, .review, .issue, .pull_request]
+        | map(select(. != null and .user.login == $s)) | .[0].author_association // "")
+    ] | map(tostring) | join("|")' "$ev")" || stop "public repo check: could not read the event payload"
+  IFS='|' read -r public sender type assoc <<<"$facts"
+  [ "$public" = true ] && [ -n "$sender" ] && [ "$type" != Bot ] || return 0
+  case "$assoc" in OWNER|MEMBER) return 0 ;; esac
+  perm="$(gh api "/repos/${REPO:?REPO is required}/collaborators/$sender/permission" --jq .permission 2>/dev/null)" \
+    || stop "public repo: could not read $sender's permission, so the run cannot be trusted"
+  case "$perm" in admin|maintain|write) return 0 ;; esac
+  stop "public repo: $sender is not an org member or a collaborator with write access (${perm:-none})"
+}
 go() {
   live_no_touch
+  outsider_check
   {
     echo "proceed=true"
     echo "reason=$1"

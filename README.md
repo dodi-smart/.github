@@ -409,7 +409,7 @@ Renovate marker, and a bump releases as `chore(deps)`.
 
 | Action | Purpose |
 |---|---|
-| `actions/agent-gate` | Decides whether an agent may run. Evaluates `agent:no-touch` first, always. |
+| `actions/agent-gate` | Decides whether an agent may run. Evaluates `agent:no-touch` first, always, and on a public repo stops any run a non-member without write access started. |
 | `actions/decompose` | Files the confirmed children of an Epic or an Initiative. `decompose.sh parse` is the pure check of the proposal and `run` the writes; `DRY_RUN=1` writes nothing |
 | `actions/run-agent` | Invokes the agent with the org's tool allowlist and reporting defaults, on the model `actions/pick-model` chooses for its `stage`. Does not start it when the running workflow file differs from the default branch, says why a run stopped (`why`), warns when claude-code-action skipped itself (and fails with `fail-on-self-skip`), and with `report-file` guarantees a valid report file on every path. The agent may write outside the checkout only under `output-dir` (`${{ runner.temp }}/agent-out`, recreated empty on every call), so `report-file` and every other file a prompt asks for go there; `write-files` is deprecated and ignored |
 | `actions/pr-facts` | Resolves the PR from a number or a pull_request, workflow_run or status event, and checks it is open, not a fork, and at the expected head |
@@ -593,6 +593,13 @@ command, not a maintainer. A kill switch that works on only some code paths is
 not a kill switch, and position matters as much as existence: a check after an
 early return silently stops covering that path. One implementation in
 `actions/agent-gate`, with tests across every workflow shape.
+
+**On a public repo, only the org starts an agent.** Anyone can open an issue,
+comment or review on a public repo, and org secrets shared with every repo reach
+it. So there the gate lets a run proceed only when the person who caused the
+event is an org member or a collaborator with write access. A member's
+`agent:*` label or `@claude` command on a stranger's issue still works: that
+member is the one asking. Private repos are not affected.
 
 **No agent merges anything.** Dependency verification posts a verdict, and may
 push a fix commit for code the update broke. The implement workflow opens a

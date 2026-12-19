@@ -68,6 +68,7 @@ caller keeps working.
 | `change-merge.yml` | `change / recomputed`, `change / judge-skipped`, `judge / verdict`, PR Checks done | Merges the org App's `change-request/*` PR once the change was recomputed and judged (or the owner skipped the judge) and the required check is green. `CHANGE_REQUESTS_FROZEN` stops it. No agent decides a merge |
 | `mirror-merge.yml` | `mirror / recomputed`, PR Checks done | Merges the org App's mirror-sync PR (`chore/mirror-sync`, or the caller's `branch`; optionally `require-review`) once the caller's sync recomputed it and found nothing that widens access, and the required check is green. `MIRROR_SYNC_FROZEN` stops it. No agent decides a merge |
 | `pr-review.yml` | `ready_for_review`, `agent:review` | Second-opinion review, deeper on sensitive paths. Publishes the `review / verdict` status and a `review-verdict.json` artifact |
+| `pr-checklist.yml` | pull request opened, ready, pushed, edited or merged; an edit of its comment | The level (L0 to L3) and the checklist for it in the `pr-checklist` comment: one section per role, each counted once its submit box is ticked by someone the role allows, read from the comment's edit history; the `post-merge` follow-ups once merged. Scripts only, no checkout. Outputs the result for a later gate; posts no status |
 | `issue-triage.yml` | issue opened or reopened, `agent:triage`, `@claude triage`, manual dispatch with `issue-number`, a plain comment on an issue in `Needs info` | Classifies, sets fields, then plans or asks blocking questions with a draft message for a person to send. The answer, commented on the issue, runs it again. On an Epic or an Initiative the plan proposes child issues in a ```` ```children ```` block |
 | `issue-decompose.yml` | `agent:decompose`, applied by a person | Creates the children triage proposed on an Epic or an Initiative as sub-issues, with a script, not an agent. Nothing is created when one entry is bad. The rules are in `actions/decompose/decompose.sh` |
 | `issue-implement.yml` | `agent:implement`, `@claude implement` | Holdout tests from the plan's acceptance criteria, then code. A step pushes one commit to `feat\|fix\|chore/<n>-<slug>` and opens a draft PR. Requires a plan. |
@@ -422,6 +423,8 @@ Renovate marker, and a bump releases as `chore(deps)`.
 | `actions/factory` | The deterministic half of `issue-implement.yml` and `pr-iterate.yml`: the autonomy tier from `Agent mode`, `Risk` and `Effort`, the branch name, round 0's push, the holdout pattern fix rounds give `push-round` (one list per issue, `.factory/holdout.d/<issue>`), the fix loop's next step, and the dispatcher's pick (`next`) |
 | `actions/setup-stack` | Installs a toolchain, resolves cache isolation, supplies conventional commands |
 | `actions/setup-stack/resolve` | Resolves a caller's commands against the stack's with no checkout and no toolchain, by running `defaults.sh`. What `pr-checks.yml`'s `pick` asks whether `test` and `build` have a command |
+| `actions/pr-level` | A pull request's review level, L0 to L3, from the linked issue's Risk, Effort and type, the changed files, the size, the labels and the level the description declares (which can only raise it). Also `elevated`, pr-review's depth switch |
+| `actions/task-list` | A comment's task list read by hidden item ids, and the pull request checklist built from `checklists/default.yml`, graded from its comment's edit history: who submitted each role's section, and what it held then |
 | `actions/sticky-comment` | One keyed comment per pull request, rewritten in place on every later run |
 | `actions/deps-intent` | Decides from a dependency PR's diff whether `deps-verify.yml` has anything new to judge. Internal to that workflow |
 | `actions/backmerge` | Merges the release branch back into the integration branch after a release, as a merge commit: directly, or through a `chore/backmerge-<tag>` pull request when it carries a fix or conflicts. Outputs `result`, `pr` and `issue`. What `release.yml`'s last step calls; see `backmerge.sh` |
@@ -500,6 +503,12 @@ and in `body-file` when one is given. The `action` output is `found` or
 `none`. deps-verify reads its previous comment this way once per run, in the
 gate: the judge reads the intent hash from the file, publish the held patch
 from the job output.
+
+**`sticky-comment` and `id`.** A write or delete given the `id` a `read` step
+in the same job returned goes straight to that comment instead of listing the
+comments again. A read also returns the comment's GraphQL `node-id`.
+pr-checklist finds its comment this way, reads its edit history by the node id,
+then writes it by the id.
 
 **`zavet-check.yml` and automation PRs.** A dependency or automation bot's pull
 request is report-only; `claude[bot]` and people still fail closed. An
@@ -2296,10 +2305,144 @@ forcing them through a form would break every scripted path.
 ## Pull request template
 
 `.github/pull_request_template.md` is the org default for every repo without a
-template of its own. It asks for what changed, the linked issue, how it was
-checked, and, for any change a user can see, a screenshot or the concept board
-id. A reviewer cannot judge a screen from a diff. A repo with its own template
-keeps it, and should carry the same screenshot section.
+template of its own. It fits on one screen: why (three lines), what changed and
+the issue it closes, the level, the order to review it in, how it was checked
+with a link to the smoke evidence, and screenshots or "No UI change". A reviewer
+cannot judge a screen from a diff. A repo with its own template keeps it, and
+should carry the same `Level` and `Screenshots` headings, because the checklist
+reads both.
+
+## PR checklist
+
+`pr-checklist.yml` keeps a pull request's checklist in a comment. The items
+depend on the review level, which `actions/pr-level` computes:
+
+| Level | When | Items before merge |
+|---|---|---|
+| L0 | Docs only; a dependency bot's PR or an automation PR on a back-merge or sync branch; the issue is a Chore | checks green, conventional title |
+| L1 | Risk Low and Effort Low, fewer than 150 changed lines, no sensitive path | adds: issue linked, one conventional commit |
+| L2 | everything else, unset fields included | adds: smoke evidence fresh, reviewer opened the smoke report, screenshots or "No UI change" |
+| L3 | Risk High or Critical, Effort High, a sensitive path, a `sec:` label, a migration, or over 800 changed lines | adds: rollback path, migration rehearsed (with a migration), security findings closed |
+
+Writing a higher level under `## Level` in the description raises it. A lower
+one is ignored: fix the issue's Risk field instead. A change to
+`.github/workflows` adds an item for the reviewer at any level, and a changed
+env file adds one for the author.
+
+The comment has one section per role, each ending in a submit box. A tick on
+an item counts for nothing until its section is submitted. Whoever ticks the
+submit box vouches for the whole section as it stood at that tick:
+
+| Section | Who submits it |
+|---|---|
+| Author | the pull request's author |
+| Reviewer | a member of the team the `review_team` repository property names, not the author; with no team set, any person but the author. While the App has no Members: read, anyone with write access but the author, and the comment says so |
+| Anyone | any person (the post-merge follow-ups) |
+
+A submit by anyone else is unticked, with a note saying why. A submitted section
+turns into text, each item ✓ or ✗, with who submitted it and when, and a Reopen
+box that gives the boxes back as they were. A section that gains an item, for
+example after a push raised the level, reopens itself, and so does one
+submitted at another tree of the head commit: a push changed what it vouched
+for. A squash keeps the tree, so it reopens nothing. A submit counts only at
+the tree the list was last written at: a push that lands before the submit's
+run undoes it, with a note to look at the change and tick it again. The script's own items
+(the required check, the title, `Closes #n`, the commit count, the Screenshots
+section) sit in a section of their own and follow the facts on every run,
+whoever ticks or unticks them. The required check is shown there but not held
+on: no event fires when the checks finish, so the rulesets and the gate read
+the check itself. After the merge, a `post-merge` comment lists the follow-ups
+and mentions whoever merged; any later event makes it if the `closed` run was
+dropped.
+
+Who did what comes from the comment's edit history, where GitHub keeps every
+version with its editor, never from the event that started a run: anyone with
+write access can edit the comment, so only the App's own versions count as
+state, and each later version says who ticked what. Every run grades the whole
+history, so when GitHub drops a queued run, the next one grades what it would
+have. When the history cannot be read, the run writes nothing and counts no
+submission. When it no longer reaches the App's last version (more than 100
+edits since, or that version was deleted), the run starts every section open
+again, with a note. When it cannot name who ticked a submit box, the box is
+unticked with a request to tick it again. A run that finds the comment edited
+while it graded leaves the write to the run for that edit. Only the App's own
+comment counts: another bot, such as a pull request's own workflow, can post
+one with the same marker. A comment edit starts a run only while a Submit or
+Reopen box is ticked, so a tick on an item costs no runner. The reviewer check
+needs the App's organization Members: read permission; without it the token is
+minted anyway and the comment says who submits instead.
+
+```yaml
+# .github/workflows/pr-checklist.yml
+name: PR checklist
+on:
+  pull_request_target: { types: [opened, reopened, ready_for_review, synchronize, edited, closed] }
+  issue_comment: { types: [edited] }
+jobs:
+  checklist:
+    uses: dodi-smart/.github/.github/workflows/pr-checklist.yml@v1
+    secrets: inherit   # GH_APP_CLIENT_ID and GH_APP_PRIVATE_KEY: only the org App writes the comment
+```
+
+A repository changes the list in `.github/pr-checklist.yml`, read from the base
+branch so a pull request cannot loosen its own:
+
+```yaml
+add:                      # an existing id is replaced
+  - id: store-listing
+    text: Store listing updated
+    phase: post           # pre (before merge) or post
+    levels: [L2, L3]
+    who: author           # author, reviewer or anyone
+remove: [screenshots]
+levels:
+  monitors-quiet: [L3]
+```
+
+`checklists/default.yml` documents every field. The ids `submit-*` and
+`reopen-*` belong to the sections' own boxes. The workflow outputs `level`,
+`result` and `complete` for a gate that combines it with the other evidence. It
+posts no status of its own:
+
+```json
+{"phase": "pre", "level": "L2", "items": 7, "ticked": 6, "open": ["smoke-opened"],
+ "complete": false, "history": true,
+ "roles": {"author":   {"items": ["smoke-fresh"], "submitted": true, "submitted_by": "alice", "submitted_at": "2026-12-19T10:02:00Z"},
+           "reviewer": {"items": ["smoke-opened"], "submitted": false, "submitted_by": "", "submitted_at": ""}}}
+```
+
+To grade the checklist inside another job, as a step, call `actions/task-list`
+with `command: checklist`. It reads the comment's history and the facts and
+renders the comment again; it writes nothing, so the caller writes `body-path`
+with `sticky-comment` when `changed` is `"true"`:
+
+```yaml
+- id: app
+  uses: dodi-smart/.github/actions/app-token@v1
+  with: { client-id: ..., private-key: ..., permissions: 'contents:read issues:write pull-requests:write members:read' }
+- id: existing
+  uses: dodi-smart/.github/actions/sticky-comment@v1
+  with: { key: pr-checklist, read: 'true', author: '${{ steps.app.outputs.app-slug }}', number: '${{ github.event.pull_request.number || github.event.issue.number }}' }
+- id: checklist
+  uses: dodi-smart/.github/actions/task-list@v1
+  with:
+    command: checklist
+    level: ${{ steps.level.outputs.level }}         # actions/pr-level, which also gives
+    reasons: ${{ steps.level.outputs.reasons }}     # issue-type, issue, files-path and pr-path
+    phase: pre                                      # post for the post-merge list
+    author: ${{ github.event.pull_request.user.login || github.event.issue.user.login }}
+    comment-id: ${{ steps.existing.outputs.id }}    # empty: no comment yet, a new one is rendered
+    comment-node-id: ${{ steps.existing.outputs.node-id }}
+    app-slug: ${{ steps.app.outputs.app-slug }}     # only the App's comment counts
+    members: ${{ steps.app.outputs.members }}
+    properties: ${{ toJson(github.event.repository.custom_properties) }}
+    pr-path: ${{ steps.level.outputs.pr-path }}
+    token: ${{ steps.app.outputs.token }}
+```
+
+Outputs: `items`, `body-path`, `changed` and `result`. The other inputs
+(`labels`, `issue-type`, `issue`, `files-path`, `mention`, `override`,
+`required-check`) are listed in `actions/task-list/action.yml`.
 
 ## Why `.github/.github/`
 

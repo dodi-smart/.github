@@ -1,0 +1,222 @@
+# Reusable: the pull request checklist, kept in two sticky comments.
+#
+# `pr-checklist` holds the items to tick before merge, chosen by the pull
+# request's level (actions/pr-level). `post-merge` holds the follow-ups once it
+# merged, addressed to whoever merged it. The items and their rules are
+# checklists/default.yml, changed per repository by `.github/pr-checklist.yml`
+# on the base branch.
+#
+# Each role (author, reviewer, anyone) has a section that ends in a submit box.
+# A tick on an item counts for nothing until its section is submitted; then
+# whoever ticked submit vouches for the whole section as it stood. A submit by
+# someone the role does not allow is unticked with a note, and a submitted
+# section is frozen as text until someone ticks Reopen. The items a script can
+# check are ticked from facts on every run, whoever touched their boxes.
+#
+# Every run does the same, whatever started it, all scripts, no model: compute
+# the level, build the list, grade the comment from its edit history (who ticked
+# each submit and what the section held then, against the App's own last
+# version), read the facts, and write the comment when it changed. A tick on an
+# item changes nothing, so its run writes nothing. See actions/task-list.
+#
+# Nothing here checks out the pull request's code, so it is safe on
+# `pull_request_target` and `issue_comment`: every fact is an API read or the
+# payload, and every rule runs from this repository's tag. The comments are
+# written with the org App token; without an App, the run says so and writes
+# nothing, because the App's versions in the edit history are what a run trusts.
+#
+# The `result` output is the checklist for a later aggregate gate. This
+# workflow posts no status and holds no merge on its own.
+#
+# Caller (a pull request target and the comment edit):
+#   on:
+#     pull_request_target: { types: [opened, reopened, ready_for_review, synchronize, edited, closed] }
+#     issue_comment: { types: [edited] }
+#   jobs:
+#     checklist:
+#       uses: dodi-smart/.github/.github/workflows/pr-checklist.yml@v1
+#       secrets: inherit
+name: PR Checklist
+
+on:
+  workflow_call:
+    inputs:
+      # Empty is pr-review's default (pr-level keeps the copy). Pass the same
+      # value to pr-review when you override it here.
+      sensitive-paths: { type: string, default: '' }
+      small-lines:    { type: string, default: '150' }   # L1 needs fewer changed lines
+      large-lines:    { type: string, default: '800' }   # more is L3
+      # The check run checks-green reads: the caller's pr-checks job / PR Checks.
+      required-check: { type: string, default: 'checks / PR Checks' }
+      override:       { type: string, default: '.github/pr-checklist.yml' }
+    secrets:
+      GH_APP_CLIENT_ID:   { required: false }
+      GH_APP_PRIVATE_KEY: { required: false }
+    outputs:
+      level:
+        description: 'L0-L3, the level the checklist was built for'
+        value: ${{ jobs.checklist.outputs.level }}
+      result:
+        description: 'The checklist as JSON: {phase, level, items, ticked, open, complete, history, roles: {<role>: {items, submitted, submitted_by, submitted_at}}}'
+        value: ${{ jobs.checklist.outputs.result }}
+      complete:
+        description: '"true" when no mandatory item is open'
+        value: ${{ jobs.checklist.outputs.complete }}
+
+# Every job grants its own.
+permissions: {}
+
+# One run per pull request at a time, in order: two runs writing at once would
+# each render from a history the other is about to extend. GitHub keeps one
+# pending run per group and drops the one before it, which costs nothing: a run
+# grades the whole history, not the event that started it.
+concurrency:
+  group: pr-checklist-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  # The `if:` is the payload filter, so an event this would only stop costs no
+  # runner: a draft, a closed pull request that did not merge, a comment that is
+  # not one of the two, and every edit made by a bot. The App's own writes are
+  # edits by a bot, so that last rule is also what keeps this from answering
+  # itself; a submit another bot ticks is refused by the next run. A pull
+  # request edit counts only when a person changed its title, description or
+  # base, the facts the list is built from. A comment edit counts only while a
+  # Submit or Reopen box is ticked: a tick on an item changes nothing until its
+  # section is submitted, and the run for the submit grades the whole history
+  # (contains() ignores case, and a CR never sits inside these words).
+  # agent:no-touch is the gate action's, first.
+  checklist:
+    if: >-
+      (startsWith(github.event_name, 'pull_request')
+        && github.event.pull_request.draft != true
+        && contains(fromJSON('["opened","reopened","ready_for_review","synchronize","edited","closed"]'), github.event.action)
+        && (github.event.action != 'closed' || github.event.pull_request.merged == true)
+        && (github.event.action != 'edited' || (github.event.sender.type != 'Bot'
+          && (github.event.changes.title || github.event.changes.body || github.event.changes.base))))
+      || (github.event_name == 'issue_comment' && github.event.action == 'edited'
+        && github.event.issue.pull_request
+        && github.event.sender.type != 'Bot'
+        && github.event.comment.user.type == 'Bot'
+        && (contains(github.event.comment.body, '<!-- dodi-sticky: pr-checklist -->')
+          || contains(github.event.comment.body, '<!-- dodi-sticky: post-merge -->'))
+        && (contains(github.event.comment.body, '[x] Submit') || contains(github.event.comment.body, '[x] Reopen')))
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    env:
+      PR_AUTHOR: ${{ github.event.pull_request.user.login || github.event.issue.user.login }}
+      PR_LABELS: ${{ github.event.issue.number && toJson(github.event.issue.labels.*.name) || toJson(github.event.pull_request.labels.*.name) }}
+      # A merged pull request has the post-merge list, whatever the event, so a
+      # dropped `closed` run is made up by the next one. Every other has the
+      # pre-merge list.
+      CHECKLIST_KEY: ${{ (github.event.pull_request.merged || github.event.issue.pull_request.merged_at) && 'post-merge' || 'pr-checklist' }}
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: read
+    outputs:
+      level:    ${{ steps.result.outputs.level }}
+      result:   ${{ steps.result.outputs.result }}
+      complete: ${{ steps.result.outputs.complete }}
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+
+      - id: gate
+        uses: dodi-smart/.github/actions/agent-gate@v1
+        with:
+          labels:       ${{ env.PR_LABELS }}
+          event-name:   ${{ github.event_name }}
+          event-action: ${{ github.event.action }}
+          author:       ${{ env.PR_AUTHOR }}
+          draft:        ${{ github.event.pull_request.draft }}
+          events:       'pull_request_target pull_request issue_comment'
+          bots:         'allow'
+
+      # The rules come from the level, never from the comment, which a person
+      # can edit.
+      - id: level
+        if: steps.gate.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/pr-level@v1
+        with:
+          sensitive-paths: ${{ inputs.sensitive-paths }}
+          small-lines:     ${{ inputs.small-lines }}
+          large-lines:     ${{ inputs.large-lines }}
+
+      # The App reads the history, with the head commit's tree a submit is held
+      # to (contents: read), and writes the comment. Members: read only
+      # when the `review_team` repository property names the team whose members
+      # submit the reviewer's section, or the payload carries no properties. An
+      # App not granted Members yet still gets a token (`members` is "false").
+      - id: app
+        if: steps.level.outcome == 'success'
+        uses: dodi-smart/.github/actions/app-token@v1
+        with:
+          client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permissions: ${{ format('contents:read issues:write pull-requests:write{0}', (github.event.repository.custom_properties.review_team || !github.event.repository.custom_properties) && ' members:read' || '') }}
+
+      - if: steps.app.outcome == 'success' && steps.app.outputs.token == ''
+        run: echo "::warning title=pr-checklist::GH_APP_CLIENT_ID is not set, so the checklist was neither graded nor written. Only the org App writes it, because its versions in the edit history are what a run trusts."
+
+      # The comment to grade, found by its marker among the App's own comments
+      # (any workflow can post the marker as github-actions[bot]), or none yet.
+      # The read runs on this job's token; only the App's slug is needed.
+      - id: existing
+        if: steps.app.outputs.token != ''
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:    ${{ env.CHECKLIST_KEY }}
+          read:   'true'
+          author: ${{ steps.app.outputs.app-slug }}
+          number: ${{ github.event.pull_request.number || github.event.issue.number }}
+
+      - id: checklist
+        if: steps.app.outputs.token != ''
+        uses: dodi-smart/.github/actions/task-list@v1
+        with:
+          command:         checklist
+          level:           ${{ steps.level.outputs.level }}
+          reasons:         ${{ steps.level.outputs.reasons }}
+          phase:           ${{ env.CHECKLIST_KEY == 'post-merge' && 'post' || 'pre' }}
+          author:          ${{ env.PR_AUTHOR }}
+          comment-id:      ${{ steps.existing.outputs.id }}
+          comment-node-id: ${{ steps.existing.outputs.node-id }}
+          app-slug:        ${{ steps.app.outputs.app-slug }}
+          members:         ${{ steps.app.outputs.members }}
+          properties:      ${{ toJson(github.event.repository.custom_properties) }}
+          labels:          ${{ env.PR_LABELS }}
+          issue-type:      ${{ steps.level.outputs.type }}
+          issue:           ${{ steps.level.outputs.issue }}
+          files-path:      ${{ steps.level.outputs.files-path }}
+          pr-path:         ${{ steps.level.outputs.pr-path }}
+          mention:         ${{ github.event.pull_request.merged_by.login }}
+          override:        ${{ inputs.override }}
+          required-check:  ${{ inputs.required-check }}
+          token:           ${{ steps.app.outputs.token }}
+
+      - if: steps.checklist.outputs.changed == 'true'
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       ${{ env.CHECKLIST_KEY }}
+          id:        ${{ steps.existing.outputs.id }}
+          author:    ${{ steps.app.outputs.app-slug }}
+          body-file: ${{ steps.checklist.outputs.body-path }}
+          number:    ${{ github.event.pull_request.number || github.event.issue.number }}
+          token:     ${{ steps.app.outputs.token }}
+
+      - id: result
+        if: always() && steps.gate.outputs.proceed == 'true'
+        env:
+          RESULT: ${{ steps.checklist.outputs.result }}
+        run: |
+          set -euo pipefail
+          [ -n "$RESULT" ] || { echo "no checklist result"; exit 0; }
+          {
+            echo "result=$RESULT"
+            echo "level=$(jq -r '.level // ""' <<<"$RESULT")"
+            echo "complete=$(jq -r '.complete // false' <<<"$RESULT")"
+          } >> "$GITHUB_OUTPUT"
+          jq -r '"checklist \(.phase) at \(.level): \(.ticked)/\(.items) ticked, open: \(.open | join(", ") | if . == "" then "none" else . end); submitted: \([.roles | to_entries[] | select(.value.submitted) | "\(.key) by @\(.value.submitted_by)"] | join(", ") | if . == "" then "none" else . end)"' <<<"$RESULT"

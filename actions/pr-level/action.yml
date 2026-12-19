@@ -1,0 +1,133 @@
+# A pull request's review level, L0 to L3, from rules alone.
+# Thin wrapper; the rules and the reasoning are in level.sh.
+name: PR level
+description: Compute a pull request's review level (L0-L3) from its issue's fields, changed files, size, labels and the level its description declares.
+
+inputs:
+  number:
+    description: 'Pull request number. The default covers pull_request and issue_comment events.'
+    default: ${{ github.event.pull_request.number || github.event.issue.number }}
+  repository:
+    description: 'owner/repo'
+    default: ${{ github.repository }}
+  token:
+    description: 'Reads the pull request, its files and the linked issue. Needs pull-requests: read and issues: read.'
+    default: ${{ github.token }}
+  issue:
+    description: "The linked issue's number. Empty reads it from the description's first `Closes #n` (or Fixes, Resolves)."
+    default: ''
+  risk:
+    description: "The issue's Risk field. When risk, effort and type are all empty, the three are read from the linked issue."
+    default: ''
+  effort:
+    description: "The issue's Effort field (see risk)"
+    default: ''
+  type:
+    description: "The issue's type (see risk)"
+    default: ''
+  labels:
+    description: "JSON array of the PR's label names. Empty takes them from the pull request."
+    default: ''
+  body:
+    description: 'The PR description, for the declared level and the linked issue. Empty takes it from the pull request.'
+    default: ''
+  lines:
+    description: 'Changed lines (additions plus deletions). Empty takes them from the pull request.'
+    default: ''
+  sensitive-paths:
+    description: >-
+      ERE matched, case ignored and whitespace removed, against every changed
+      file; a match is L3. Empty is pr-review's `sensitive-paths` default, kept
+      in level.sh so the two agree on what is sensitive; Self test compares
+      them. Pass the same value to both when you override one.
+    default: ''
+  migration-paths:
+    description: 'ERE, case ignored, for migration files; a match is L3 even when sensitive-paths is narrowed'
+    default: '(^|/)migrations?/|(^|/)supabase/schemas/'
+  docs-paths:
+    description: "Newline-separated globs, changed-files style. Every file matching, the whole list read, is L0. The default is pr-review's docs-only set."
+    default: |-
+      **.md
+      docs/**
+  lane-branches:
+    description: "ERE for the head branches of the automation lanes (back-merge, standards and mirror sync). An automation author's PR on one is L0; a person's is not."
+    default: '^chore/(backmerge-.+|standards-sync|mirror-sync)$'
+  small-lines:
+    description: 'L1 needs fewer changed lines than this'
+    default: '150'
+  large-lines:
+    description: 'More changed lines than this is L3'
+    default: '800'
+
+outputs:
+  level:
+    description: 'L0 | L1 | L2 | L3: the higher of the computed and the declared level'
+    value: ${{ steps.level.outputs.level }}
+  computed:
+    description: 'The level from the rules alone, before the description'
+    value: ${{ steps.level.outputs.computed }}
+  declared:
+    description: 'The level the description declares, empty when none'
+    value: ${{ steps.level.outputs.declared }}
+  reasons:
+    description: 'Why, on one line, "; "-separated'
+    value: ${{ steps.level.outputs.reasons }}
+  elevated:
+    description: "pr-review's flag: true at L3, and on a lane PR that touches a sensitive path or carries a sec: label"
+    value: ${{ steps.level.outputs.elevated }}
+  issue:
+    description: 'The linked issue number, empty when none'
+    value: ${{ steps.level.outputs.issue }}
+  risk:
+    description: "The issue's Risk field as used"
+    value: ${{ steps.level.outputs.risk }}
+  effort:
+    description: "The issue's Effort field as used"
+    value: ${{ steps.level.outputs.effort }}
+  type:
+    description: "The issue's type as used"
+    value: ${{ steps.level.outputs.type }}
+  lines:
+    description: 'Changed lines as used, empty when unknown'
+    value: ${{ steps.level.outputs.lines }}
+  files-path:
+    description: "changed-files' list, for a later step in the same job"
+    value: ${{ steps.changed.outputs.files-path }}
+  pr-path:
+    description: 'A file holding the pull request object this read, for a later step in the same job, so it is not fetched twice'
+    value: ${{ steps.level.outputs.pr-path }}
+
+runs:
+  using: composite
+  steps:
+    - id: changed
+      uses: dodi-smart/.github/actions/changed-files@v1
+      with:
+        number:     ${{ inputs.number }}
+        repository: ${{ inputs.repository }}
+        token:      ${{ inputs.token }}
+        patterns:   ${{ inputs.docs-paths }}
+
+    - id: level
+      shell: bash
+      env:
+        REPO:       ${{ inputs.repository }}
+        NUMBER:     ${{ inputs.number }}
+        GH_TOKEN:   ${{ inputs.token }}
+        ISSUE_IN:   ${{ inputs.issue }}
+        RISK_IN:    ${{ inputs.risk }}
+        EFFORT_IN:  ${{ inputs.effort }}
+        TYPE_IN:    ${{ inputs.type }}
+        LABELS_IN:  ${{ inputs.labels }}
+        BODY_IN:    ${{ inputs.body }}
+        LINES_IN:   ${{ inputs.lines }}
+        FILES_PATH: ${{ steps.changed.outputs.files-path }}
+        COMPLETE:   ${{ steps.changed.outputs.complete }}
+        SENSITIVE:  ${{ inputs.sensitive-paths }}
+        MIGRATIONS: ${{ inputs.migration-paths }}
+        DOCS:       ${{ inputs.docs-paths }}
+        LANES:      ${{ inputs.lane-branches }}
+        SMALL:      ${{ inputs.small-lines }}
+        LARGE:      ${{ inputs.large-lines }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: '"$ACTION_PATH/level.sh" run'

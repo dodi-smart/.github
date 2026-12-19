@@ -19,7 +19,7 @@ check() {
   fi
 }
 
-bot()   { printf '{"id":%s,"user":{"type":"Bot"},"body":"%s"}' "$1" "$2"; }
+bot()   { printf '{"id":%s,"node_id":"IC_%s","user":{"type":"Bot"},"body":"%s"}' "$1" "$1" "$2"; }
 human() { printf '{"id":%s,"user":{"type":"User"},"body":"%s"}' "$1" "$2"; }
 
 M='<!-- dodi-sticky: review -->'
@@ -34,6 +34,12 @@ check "first wins when duplicated"  review 11  "[$(bot 11 "$M a"),$(bot 12 "$M b
 # Two workflows comment on the same Renovate PR. Each must edit its own.
 check "another key is not ours"     review ""  "[$(bot 20 "$N table")]"
 check "picks its own key"           deps   20  "[$(bot 19 "$M r"),$(bot 20 "$N t")]"
+
+# A comment that holds state names its App: a pull request's own workflow can
+# post as github-actions[bot], marker and all.
+as() { printf '{"id":%s,"user":{"type":"Bot","login":"%s"},"body":"%s"}' "$1" "$2" "$3"; }
+AUTHOR=org-app check "only the named App's comment"   review 41 "[$(as 40 'github-actions[bot]' "$M forged"),$(as 41 'org-app[bot]' "$M ours")]"
+AUTHOR=org-app check "another bot's alone is not ours" review "" "[$(as 40 'github-actions[bot]' "$M forged")]"
 
 # A person quoting a previous sticky comment reproduces the marker verbatim.
 # Editing their words on the next run would be worse than posting twice.
@@ -71,7 +77,8 @@ cat > "$TMP/bin/gh" <<'FAKE'
 #!/usr/bin/env bash
 case "$*" in
   *"-X DELETE"*) echo "$*" >> "$CALLS" ;;
-  *"/comments?per_page"*) printf '%s' "$COMMENTS" ;;
+  *"-X PATCH"*) echo "$*" >> "${PATCHES:-/dev/null}"; echo "77 https://example.test/c/77" ;;
+  *"/comments?per_page"*) echo list >> "${LISTS:-/dev/null}"; printf '%s' "$COMMENTS" ;;
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac
 FAKE
@@ -129,9 +136,24 @@ readback() {
 }
 run "read with a body-file"                0 found   0 "[$(human 30 "$M quote"),$(bot 31 "$M\\nline two")]" READ=true BODY_FILE="$TMP/read.md"
 readback "read hands back the bot's whole body" "$(printf '%s\nline two' "$M")"
+if grep -qx 'node-id=IC_31' "$TMP/out"; then printf '  ok   %-46s\n' "read hands back the node id"; pass=$((pass + 1))
+else printf '  FAIL %-46s -> %s\n' "read hands back the node id" "$(grep node-id "$TMP/out")"; fail=$((fail + 1)); fi
 : > "$TMP/read.md"
 run "read with a body-file, none found"    0 none    0 "[]" READ=true BODY_FILE="$TMP/read.md"
 readback "read of nothing is an empty body"   ""
+
+# An id from an earlier read is written to directly: no second listing.
+printf 'x' > "$TMP/body.md"; : > "$TMP/lists"; : > "$TMP/patches"
+run "write with the id a read found"       0 updated 0 "$CS" BODY_FILE="$TMP/body.md" ID=55 LISTS="$TMP/lists" PATCHES="$TMP/patches"
+if [ ! -s "$TMP/lists" ] && grep -q 'comments/55 ' "$TMP/patches"; then
+  printf '  ok   %-46s\n' "the id skips the lookup and patches that comment"; pass=$((pass + 1))
+else
+  printf '  FAIL %-46s\n' "the id skips the lookup and patches that comment"; fail=$((fail + 1))
+fi
+: > "$TMP/lists"
+run "write without an id looks it up"      0 updated 0 "$CS" BODY_FILE="$TMP/body.md" LISTS="$TMP/lists"
+if [ -s "$TMP/lists" ]; then printf '  ok   %-46s\n' "no id: the comments are listed"; pass=$((pass + 1))
+else printf '  FAIL %-46s\n' "no id: the comments are listed"; fail=$((fail + 1)); fi
 
 echo
 echo "pass=$pass fail=$fail"

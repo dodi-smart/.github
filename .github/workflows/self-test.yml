@@ -910,6 +910,75 @@ jobs:
           print('every agent gate job can read labels')
           "
 
+      # The checklist runs on pull_request_target and issue_comment, where a job
+      # that checked out the pull request would run its code with a write token.
+      # Its state is a comment, so only the App writes it and nothing on push
+      # asks a model anything. The level it is built for must agree with
+      # pr-review on what is sensitive, and the default list must stay valid.
+      - name: pr-checklist checks out nothing, gates first and writes only as the App
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sys
+          from lib import load, uses
+          bad = []
+          f = '.github/workflows/pr-checklist.yml'
+          doc = load(f)
+          text = open(f).read()
+          if 'checkout@' in text or 'run-agent@' in text:
+              bad.append(f + ' checks out code or runs an agent')
+          for jid, job in doc['jobs'].items():
+              steps = job.get('steps') or []
+              if len(steps) < 2 or 'agent-gate@' not in uses(steps[1]):
+                  bad.append(f + ': job ' + jid + ' does not run agent-gate right after runner-report')
+              if "github.event.sender.type != 'Bot'" not in str(job.get('if', '')):
+                  bad.append(f + ': job ' + jid + ' does not drop edits by bots, its own corrections included')
+              for st in steps:
+                  w = st.get('with') or {}
+                  writes = ('sticky-comment@' in uses(st) and str(w.get('read', 'false')) != 'true') or 'PATCH' in str(st.get('run', ''))
+                  token = str(w.get('token', '')) + str((st.get('env') or {}).get('GH_TOKEN', ''))
+                  if writes and 'steps.app.outputs.token' not in token:
+                      bad.append(f + ': a step writes the comment without the App token')
+                  # Any workflow can post as github-actions[bot] with the marker.
+                  key = next((k for a, k in (('sticky-comment@', 'author'), ('task-list@', 'app-slug')) if a in uses(st)), None)
+                  if key and 'steps.app.outputs.app-slug' not in str(w.get(key, '')):
+                      bad.append(f + ': a step reads or writes the comment without naming the App as its author')
+              # A tick on an item changes nothing, so it starts no runner. The
+              # words the job matches are the ones checklist.sh renders.
+              cond = str(job.get('if', ''))
+              if 'issue_comment' in cond and not ("'[x] Submit'" in cond and "'[x] Reopen'" in cond):
+                  bad.append(f + ': job ' + jid + ' runs on every comment edit, not only on a Submit or Reopen')
+          ck = open('actions/task-list/checklist.sh').read()
+          if '"- [ ] Submit · ' not in ck or '"- [ ] Reopen <!--' not in ck:
+              bad.append('actions/task-list/checklist.sh: the Submit and Reopen boxes no longer read as pr-checklist.yml matches them')
+          import re
+          want = re.sub(r'\s', '', load('.github/workflows/pr-review.yml')[True]['workflow_call']['inputs']['sensitive-paths']['default'])
+          m = re.search(r"^SENSITIVE_DEFAULT='([^']*)'$", open('actions/pr-level/level.sh').read(), re.M)
+          if not m or m.group(1) != want:
+              bad.append('actions/pr-level/level.sh: SENSITIVE_DEFAULT differs from pr-review.yml')
+          for g, d in ((f, doc[True]['workflow_call']['inputs']['sensitive-paths']['default']),
+                       ('actions/pr-level/action.yml', load('actions/pr-level/action.yml')['inputs']['sensitive-paths']['default'])):
+              if d != '':
+                  bad.append(g + ': sensitive-paths has a default of its own; empty takes the one copy in level.sh')
+          items = load('checklists/default.yml')['items']
+          ids = [i['id'] for i in items]
+          if len(ids) != len(set(ids)):
+              bad.append('checklists/default.yml: an id appears twice')
+          known = {'none', 'agent', 'checks-green', 'title-conventional', 'issue-linked', 'commit-shape', 'screenshots'}
+          for i in items:
+              if i.get('phase') not in ('pre', 'post') or not set(i.get('levels') or []) <= {'L0', 'L1', 'L2', 'L3'} \
+                 or i.get('who') not in ('author', 'reviewer', 'anyone') or i.get('verify') not in known \
+                 or not isinstance(i.get('mandatory'), bool):
+                  bad.append('checklists/default.yml: item %s has a field out of range' % i.get('id'))
+              if str(i.get('id')).startswith(('submit-', 'reopen-')):
+                  bad.append('checklists/default.yml: item %s takes an id the sections keep for their own boxes' % i['id'])
+              if i.get('who') == 'reviewer' and i.get('verify') != 'none':
+                  bad.append('checklists/default.yml: reviewer item %s is ticked by something other than the reviewer' % i['id'])
+          if bad:
+              sys.exit('::error::' + '; '.join(bad))
+          print('pr-checklist reads no code, gates first, writes as the App, and its list and level agree with pr-review')
+          PY
+
       # `track_progress` forces tag mode, and tag mode renders only three issue
       # actions. run-agent filters the rest out so a reopened issue runs instead
       # of failing in Create prompt. Wiring the raw input back would restore

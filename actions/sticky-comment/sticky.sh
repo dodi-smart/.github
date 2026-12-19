@@ -19,6 +19,9 @@
 # that stores a value in its comment reads it through this one pick. deps-verify
 # reads its previous comment this way once per run.
 #
+# With ID set (the `id` a READ step returned), it writes or deletes that
+# comment without listing the comments again.
+#
 # Reads its inputs from the environment and writes action/id/url to
 # $GITHUB_OUTPUT. action.yml is a thin wrapper; test.sh runs `--pick` and `--body`
 # directly. `--body` is how deps-verify reads back a value it stored in a comment.
@@ -29,11 +32,15 @@ marker() { printf '<!-- dodi-sticky: %s -->' "$1"; }
 # Pick the sticky comment for a key from comments payloads on stdin (one JSON
 # array per page) and print jq EXPR of it (`.id`, `.body`), or nothing when
 # there is none. Bot-authored only: the marker is visible in any raw body, so
-# a person quoting one back would otherwise capture the key.
+# a person quoting one back would otherwise capture the key. With AUTHOR set
+# (a bot's login, `[bot]` optional), only that bot's: any workflow can post as
+# github-actions[bot], marker and all.
 pick() {
-  jq -rs --arg m "$(marker "$1")" \
-    "[.[][] | select((.body // \"\") | contains(\$m))
-            | select(.user.type == \"Bot\")]
+  jq -rs --arg m "$(marker "$1")" --arg a "${AUTHOR:-}" \
+    "def login: (. // \"\") | ascii_downcase | sub(\"\\\\[bot\\\\]\$\"; \"\");
+     [.[][] | select((.body // \"\") | contains(\$m))
+            | select(.user.type == \"Bot\")
+            | select(\$a == \"\" or (.user.login | login) == (\$a | login))]
      | first // empty | $2"
 }
 
@@ -46,16 +53,21 @@ esac
 delete="${DELETE:-false}"
 
 if [ "${READ:-false}" = "true" ]; then
-  # The id on the first line, the body after it: one pass over the pages.
-  found="$(gh api "/repos/$REPO/issues/$NUMBER/comments?per_page=100" --paginate | pick "$KEY" '"\(.id)\n\(.body)"')"
+  # The id and the node id on the first two lines, the body after them: one
+  # pass over the pages.
+  found="$(gh api "/repos/$REPO/issues/$NUMBER/comments?per_page=100" --paginate | pick "$KEY" '"\(.id)\n\(.node_id)\n\(.body)"')"
   id="${found%%$'\n'*}"
-  body="${found#*$'\n'}"
+  rest="${found#*$'\n'}"
+  node="${rest%%$'\n'*}"
+  body="${rest#*$'\n'}"
+  [ -n "$id" ] || node=
   [ -z "${BODY_FILE:-}" ] || printf '%s' "$body" > "$BODY_FILE"
   # A delimiter no body can contain, so the body cannot end the output early.
   delim="END_BODY_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
   {
     echo "action=$([ -n "$id" ] && echo found || echo none)"
     echo "id=$id"
+    echo "node-id=$node"
     printf 'body<<%s\n%s\n%s\n' "$delim" "$body" "$delim"
   } >> "$GITHUB_OUTPUT"
   echo "sticky comment '$KEY' $([ -n "$id" ] && echo "read: $id" || echo 'not found')"
@@ -75,7 +87,9 @@ if [ "$delete" != "true" ]; then
   body="$(printf '%s\n\n%s\n' "$(marker "$KEY")" "$(cat "$BODY_FILE")")"
 fi
 
-existing="$(gh api "/repos/$REPO/issues/$NUMBER/comments?per_page=100" --paginate | pick "$KEY" .id)"
+# ID is the comment a READ in the same job already found: no second lookup.
+existing="${ID:-}"
+[ -n "$existing" ] || existing="$(gh api "/repos/$REPO/issues/$NUMBER/comments?per_page=100" --paginate | pick "$KEY" .id)"
 
 if [ "$delete" = "true" ]; then
   if [ -n "$existing" ]; then

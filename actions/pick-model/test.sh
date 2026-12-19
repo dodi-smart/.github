@@ -68,6 +68,12 @@ pick "green major"                              "$OPUS"   40  STAGE=deps-verify 
 echo "== fleet-sync =="
 pick "fleet-sync"                               "$SONNET" 40  STAGE=fleet-sync
 
+echo "== guide and quiz =="
+pick "guide"                                    "$SONNET" 40  STAGE=guide
+pick "guide at L3"                              "$OPUS"   40  STAGE=guide SIGNALS=elevated
+pick "quiz"                                     "$SONNET" 30  STAGE=quiz
+pick "quiz at L3"                               "$OPUS"   30  STAGE=quiz SIGNALS=elevated
+
 echo "== overrides =="
 pick "caller override beats policy"             "my-model" "" STAGE=triage MODEL=my-model
 pick "pin beats override"                       "pinned"   "" STAGE=triage MODEL=my-model PIN=pinned

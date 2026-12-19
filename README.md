@@ -67,8 +67,10 @@ caller keeps working.
 | `deps-automerge.yml` | verdict labels, `review / verdict`, `renovate/stability-days`, PR Checks done | Merges a dependency bot's minor, patch or lock file PR once it is `deps:verified`, or `deps:fixed` and approved, and the required check is green, and only into the default branch. Three more policies, steps of the same one job, merge the clean back-merge PR a hotfix release opens on `chore/backmerge-*`, an approved security patch on the hotfix lane, and the org App's pure, approved standards sync. No agent decides a merge |
 | `change-merge.yml` | `change / recomputed`, `change / judge-skipped`, `judge / verdict`, PR Checks done | Merges the org App's `change-request/*` PR once the change was recomputed and judged (or the owner skipped the judge) and the required check is green. `CHANGE_REQUESTS_FROZEN` stops it. No agent decides a merge |
 | `mirror-merge.yml` | `mirror / recomputed`, PR Checks done | Merges the org App's mirror-sync PR (`chore/mirror-sync`, or the caller's `branch`; optionally `require-review`) once the caller's sync recomputed it and found nothing that widens access, and the required check is green. `MIRROR_SYNC_FROZEN` stops it. No agent decides a merge |
-| `pr-review.yml` | `ready_for_review`, `agent:review` | Second-opinion review, deeper on sensitive paths. Publishes the `review / verdict` status and a `review-verdict.json` artifact |
+| `pr-review.yml` | `ready_for_review`, `agent:review` | Second-opinion review, deeper when `actions/pr-level` says `elevated` (L3, a sensitive path or a `sec:` label). Publishes the `review / verdict` status and a `review-verdict.json` artifact |
 | `pr-checklist.yml` | pull request opened, ready, pushed, edited or merged; an edit of its comment | The level (L0 to L3) and the checklist for it in the `pr-checklist` comment: one section per role, each counted once its submit box is ticked by someone the role allows, read from the comment's edit history; the `post-merge` follow-ups once merged. Scripts only, no checkout. Outputs the result for a later gate; posts no status |
+| `pr-evidence.yml` | pull request opened, ready, review requested, pushed, edited, labeled `agent:evidence` or merged; the smoke summary, the checklist or the quiz changing; PR Checks finishing | Grades the pre-merge checklist and posts `evidence / gate` as the org App on every event, from the level, the required check, smoke freshness, the checklist and the quiz. Keeps the `pr-evidence` index comment linking every artifact, requests the review team once, writes the `review-guide` artifact with a model (never on a push) and the `merge-record` artifact once merged |
+| `pr-quiz.yml` | ready for review, a review request, `agent:quiz`, a push, an edit of its comment | At L2 and L3, a few multiple-choice questions on the change in the `pr-quiz` comment, answered by the review team and handed in with a Submit box. Each answer is an HMAC under `PR_QUIZ_KEY`; grading says pass or fail only. Advisory unless pr-evidence's `quiz-required` is on |
 | `issue-triage.yml` | issue opened or reopened, `agent:triage`, `@claude triage`, manual dispatch with `issue-number`, a plain comment on an issue in `Needs info` | Classifies, sets fields, then plans or asks blocking questions with a draft message for a person to send. The answer, commented on the issue, runs it again. On an Epic or an Initiative the plan proposes child issues in a ```` ```children ```` block |
 | `issue-decompose.yml` | `agent:decompose`, applied by a person | Creates the children triage proposed on an Epic or an Initiative as sub-issues, with a script, not an agent. Nothing is created when one entry is bad. The rules are in `actions/decompose/decompose.sh` |
 | `issue-implement.yml` | `agent:implement`, `@claude implement` | Holdout tests from the plan's acceptance criteria, then code. A step pushes one commit to `feat\|fix\|chore/<n>-<slug>` and opens a draft PR. Requires a plan. |
@@ -425,6 +427,9 @@ Renovate marker, and a bump releases as `chore(deps)`.
 | `actions/setup-stack/resolve` | Resolves a caller's commands against the stack's with no checkout and no toolchain, by running `defaults.sh`. What `pr-checks.yml`'s `pick` asks whether `test` and `build` have a command |
 | `actions/pr-level` | A pull request's review level, L0 to L3, from the linked issue's Risk, Effort and type, the changed files, the size, the labels and the level the description declares (which can only raise it). Also `elevated`, pr-review's depth switch |
 | `actions/task-list` | A comment's task list read by hidden item ids, and the pull request checklist built from `checklists/default.yml`, graded from its comment's edit history: who submitted each role's section, and what it held then |
+| `actions/pr-artifact` | Publishes a file as a pull request artifact: a PUT with the head commit, retried on any 5xx and 429, refused over the size limit, and never a failed job. Outputs `published`, `number`, `url` and `why` |
+| `actions/pr-quiz` | The quiz's scripts: whether an event asks for questions, the comment rendered from the model's questions with a signed state and an HMAC per answer, a stale mark, and grading a submit from the comment's edit history (a wrong submitter's undone, two attempts, one regeneration, then a walkthrough box) |
+| `actions/pr-evidence` | pr-evidence's scripts: the review team and whether to ask it, the comments read once, smoke freshness by tree, the checklist's result, the required check, the gate, the substantive-change rule, the guide plan, the index comment, the guide's splice into it, and the merge record |
 | `actions/sticky-comment` | One keyed comment per pull request, rewritten in place on every later run |
 | `actions/deps-intent` | Decides from a dependency PR's diff whether `deps-verify.yml` has anything new to judge. Internal to that workflow |
 | `actions/backmerge` | Merges the release branch back into the integration branch after a release, as a merge commit: directly, or through a `chore/backmerge-<tag>` pull request when it carries a fix or conflicts. Outputs `result`, `pr` and `issue`. What `release.yml`'s last step calls; see `backmerge.sh` |
@@ -2450,6 +2455,105 @@ with `sticky-comment` when `changed` is `"true"`:
 Outputs: `items`, `body-path`, `changed` and `result`. The other inputs
 (`labels`, `issue-type`, `issue`, `files-path`, `mention`, `override`,
 `required-check`) are listed in `actions/task-list/action.yml`.
+
+## PR evidence
+
+`pr-evidence.yml` posts the one status that gates a merge, `evidence / gate`,
+on every pull request event, as the org App. Its description lists each part:
+
+| Level | Holds the merge until |
+|---|---|
+| any | the required check is green on the head. While it runs the gate is pending, not failed |
+| L0, L1 | the pre-merge checklist's result is complete. At L1 smoke is shown, not required |
+| L2, L3 | also: a smoke summary by the pull request's author, for the head commit's tree, with a verdict other than `fail` |
+| any, with `quiz-required: true` | at L2 and up, also: the quiz passed or a reviewer confirmed a walkthrough |
+
+The smoke summary is the author's own comment with the `smoke-summary` marker
+and a JSON block naming the `tree` it was run on. A rebase keeps the tree, so it
+stays fresh; a new commit with new content does not.
+
+Everything a reviewer reads is linked from the `pr-evidence` comment: the gate,
+smoke, the review guide, the checklist, the quiz and, after the merge, the merge
+record. An artifact opens as source until you choose **Preview** in the
+**Artifacts** tab, so the comment says so and carries the guide's Markdown too.
+Artifacts are views: none of them gates anything.
+
+The review guide is written by a model, never on a push. A push only marks it
+outdated in the index. `agent:evidence` always asks for a new one; the next
+ready for review, review request or smoke summary from pr-ready brings one when
+the change since the guide is more than about 30 lines outside tests and docs,
+or the level rose. Once merged the App publishes `merge-record`: the level, the
+checklist with who submitted each section and when, the quiz, the review
+verdicts, smoke and the SHAs.
+
+GitHub keeps one pending run per pull request and drops the one before it, so
+nothing here hangs on a single event: a guide is asked for while the index
+records none, the review team while it is not recorded as asked and no one but
+the author has reviewed, and the merge record while a merged pull request has
+none.
+
+The evidence job grades the pre-merge checklist from the comment's edit history,
+not the boxes in it, and posts the gate in the same job, so pr-checklist answers
+only pull request events and the post-merge list (the caller's `if:` below).
+The required check is read on the head, and `workflow_run` on PR Checks
+refreshes the gate when it finishes: no event fires on the checklist comment
+then, so its `checks-green` box lags.
+
+`pr-quiz.yml` asks the review team 3 questions at L2, 5 at L3 and 7 at L3 with
+Risk Critical, on decisions, wiring, data flow and failure behaviour. A reviewer
+ticks one of four options per question, then **Submit answers**. Ticking options
+grades nothing. The comment's edit history says who ticked Submit and what the
+answers were in that edit; a submit by the author, a bot or anyone outside the
+team is unticked with a note. While the App has not been granted Organization
+Members, anyone with write access but the author stands in for the team, as on
+the checklist. Each submit is one attempt: the comment freezes
+the answers as text and says pass or fail, never which answer was wrong, with a
+**Try again** box while an attempt remains. Two attempts, then new questions
+once, then a "walkthrough done" box for a reviewer. A push big enough to
+outdate the guide outdates the quiz too, and new questions come on the same
+events as a new guide.
+
+After each write of the comment the App posts a `quiz / record` commit status
+naming it. Only that body counts for the gate: an older one pasted back from
+the comment's edit history reads as invalid. When the edit history no longer
+reaches the App's last version, a walkthrough replaces the quiz.
+
+```yaml
+# .github/workflows/pr-evidence.yml, replacing a separate pr-checklist caller
+name: PR evidence
+on:
+  pull_request_target: { types: [opened, reopened, ready_for_review, review_requested, synchronize, edited, labeled, closed] }
+  issue_comment: { types: [created, edited] }
+  workflow_run: { workflows: ['PR Checks'], types: [completed] }
+jobs:
+  # Builds the lists; a tick on the pre-merge one is graded by evidence.
+  checklist:
+    if: github.event_name != 'issue_comment' || contains(github.event.comment.body, '<!-- dodi-sticky: post-merge -->')
+    uses: dodi-smart/.github/.github/workflows/pr-checklist.yml@v1
+    secrets: inherit
+  quiz:
+    uses: dodi-smart/.github/.github/workflows/pr-quiz.yml@v1
+    secrets: inherit
+  evidence:
+    uses: dodi-smart/.github/.github/workflows/pr-evidence.yml@v1
+    with:
+      # quiz-required: true          # the quiz holds the merge at L2 and up
+      # guide: false                 # no model, everything else stays
+      # required-check: checks / PR Checks
+      # runner-weight: agent         # the guide's runner; light by default
+    secrets: inherit
+```
+
+What it needs:
+
+| | |
+|---|---|
+| Secrets | `GH_APP_CLIENT_ID` and `GH_APP_PRIVATE_KEY` (nothing is written without the App), `CLAUDE_CODE_OAUTH_TOKEN` for the guide and the questions, `PR_QUIZ_KEY` (a random string, at least 32 bytes) for the quiz |
+| App permissions | Pull requests, Issues and Commit statuses: write (the gate and the quiz's record). Organization Members: read, to check a submit comes from the review team |
+| Repository property | `review_team`: the slug of the team that reviews this repository. Empty: no review request, and any person but the author may submit the quiz |
+| Labels | `agent:evidence` and `agent:quiz`, which ask for a new guide and new questions |
+| Ruleset | require `evidence / gate`, pinned to the org App |
+| Org plugins | the `review-guide` skill, through `AGENT_PLUGINS` and `AGENT_PLUGIN_MARKETPLACES` |
 
 ## Why `.github/.github/`
 

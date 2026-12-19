@@ -769,7 +769,8 @@ jobs:
                       blob = str(w) + ' ' + str(st.get('env') or {})
                       named = temp.findall(blob) + (fmt.findall(blob) if 'runner.temp)' in blob else [])
                       for m in named:
-                          if not m.startswith(OUT) and m not in READ_ONLY:
+                          # The directory itself (an --out argument) is inside it too.
+                          if not (m + '/').startswith(OUT) and m not in READ_ONLY:
                               bad.append('%s names runner.temp/%s, outside agent-out' % (where, m))
               for m in written.finditer(open(p).read()):
                   if not m.group(1).endswith('agent-out') and not m.group(0).endswith(tuple(STAGING)):
@@ -977,6 +978,99 @@ jobs:
           if bad:
               sys.exit('::error::' + '; '.join(bad))
           print('pr-checklist reads no code, gates first, writes as the App, and its list and level agree with pr-review')
+          PY
+
+      # pr-evidence and pr-quiz run on pull_request_target and issue_comment with
+      # a token that can write. Only the model jobs check anything out, and only
+      # the base commit without credentials. Every write is the App's, so a
+      # ruleset pinned to the App can trust the gate, and an artifact upsert
+      # finds the one identity's own. Grading parses a comment anyone can edit,
+      # so it runs no agent; the quiz's transcript holds the answers, so it never
+      # reaches a job summary. An artifact is always a PUT with the head commit.
+      - name: pr-evidence and pr-quiz check out no PR code, gate first and write only as the App
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import re, sys
+          from lib import load, uses, D
+          bad = []
+          MODEL_JOBS = {('pr-evidence.yml', 'guide'), ('pr-quiz.yml', 'generate')}
+          for f in ('pr-evidence.yml', 'pr-quiz.yml'):
+              doc = load('.github/workflows/' + f)
+              for jid, job in doc['jobs'].items():
+                  steps = job.get('steps') or []
+                  where = f + ': job ' + jid
+                  model = (f, jid) in MODEL_JOBS
+                  if not model and (len(steps) < 2 or 'agent-gate@' not in uses(steps[1])):
+                      bad.append(where + ' does not run agent-gate right after runner-report')
+                  if model and "needs." not in str(job.get('if', '')):
+                      bad.append(where + ' runs a model without a script job deciding it')
+                  for st in steps:
+                      u, w = uses(st), st.get('with') or {}
+                      if 'checkout@' in u:
+                          if not model:
+                              bad.append(where + ' checks out code')
+                          # The base commit: the payload's, or the one the script job read
+                          # from the pull request for a job that may run on a comment event.
+                          if w.get('ref') not in (D + 'github.event.pull_request.base.sha }}', D + 'needs.evidence.outputs.base }}') \
+                                  or str(w.get('persist-credentials')).lower() != 'false':
+                              bad.append(where + ' checks out something other than the base commit without credentials')
+                      if 'run-agent@' in u and not model:
+                          bad.append(where + ' runs an agent')
+                      run = str(st.get('run', ''))
+                      writes = ('sticky-comment@' in u and str(w.get('read', 'false')) != 'true') \
+                          or 'pr-artifact@' in u \
+                          or re.search(r'gh api (-X (PATCH|POST|PUT|DELETE)|\S+ -f)', run) is not None \
+                          or '/statuses/' in run
+                      token = str(w.get('token', '')) + str((st.get('env') or {}).get('GH_TOKEN', ''))
+                      if writes and 'steps.app.outputs.token' not in token:
+                          bad.append(where + ': a step writes without the App token')
+                      # Any workflow can post the marker as github-actions[bot]: a write
+                      # finds its comment among the App's own, as pr-checklist's do.
+                      if 'sticky-comment@' in u and str(w.get('read', 'false')) != 'true' \
+                              and 'steps.app.outputs.app-slug' not in str(w.get('author', '')):
+                          bad.append(where + ': a sticky-comment write names no App author')
+          quiz = load('.github/workflows/pr-quiz.yml')['jobs']
+          agents = [st for st in quiz['generate']['steps'] if 'run-agent@' in uses(st)]
+          if len(agents) != 1 or str(agents[0]['with'].get('display-report')) != 'false':
+              bad.append("pr-quiz.yml: the generate job's agent does not set display-report: 'false'")
+          grade = quiz['grade']
+          for want in ("github.event.sender.type != 'Bot'", "github.event.comment.user.type == 'Bot'", "<!-- dodi-sticky: pr-quiz -->"):
+              if want not in str(grade.get('if', '')):
+                  bad.append('pr-quiz.yml: grade does not filter on ' + want)
+          if any('checkout@' in uses(st) or 'run-agent@' in uses(st) for st in grade['steps']):
+              bad.append('pr-quiz.yml: grade checks out code or runs an agent')
+          # Every write of the quiz comment is followed by its record, or the
+          # body it wrote reads as invalid and a pasted-back one is not caught.
+          for jid, job in quiz.items():
+              steps = job.get('steps') or []
+              for i, st in enumerate(steps):
+                  w = st.get('with') or {}
+                  if 'sticky-comment@' not in uses(st) or w.get('key') != 'pr-quiz' or str(w.get('read', 'false')) == 'true':
+                      continue
+                  sid = st.get('id', '')
+                  if not sid or not any((s2.get('with') or {}).get('command') == 'post-record'
+                                        and 'steps.' + sid + ".outcome == 'success'" in str(s2.get('if', ''))
+                                        for s2 in steps[i + 1:]):
+                      bad.append('pr-quiz.yml: job ' + jid + ' writes the quiz without posting its record after')
+          # The gate trusts graded state only: the checklist's result, never its
+          # boxes, and the required check read on the head, never the box that
+          # lags it.
+          ev = load('.github/workflows/pr-evidence.yml')['jobs']['evidence']['steps']
+          gate = [st for st in ev if (st.get('with') or {}).get('command') == 'gate']
+          if len(gate) != 1 or 'steps.checks.outputs.checks' not in str(gate[0]['with'].get('checks', '')) \
+                  or 'steps.checklist.outputs.checklist' not in str(gate[0]['with'].get('checklist', '')):
+              bad.append('pr-evidence.yml: the gate does not take the checklist result and the required check')
+          if any('checklist-path' in (st.get('with') or {}) for st in ev):
+              bad.append('pr-evidence.yml: a step reads the checklist comment instead of its result')
+          pub = '\n'.join(l for l in open('actions/pr-artifact/publish.sh') if not l.lstrip().startswith('#'))
+          if 'PATCH' in pub or '-X PUT' not in pub or 'commit_oid=' not in pub:
+              bad.append('actions/pr-artifact/publish.sh: not a PUT with commit_oid, or a PATCH')
+          if re.search(r'/artifacts["\s?]', pub):
+              bad.append('actions/pr-artifact/publish.sh: calls the artifact list endpoint')
+          if bad:
+              sys.exit('::error::' + '; '.join(bad))
+          print('pr-evidence and pr-quiz check out only the base, gate first, write only as the App, and keep the quiz key out of the summary')
           PY
 
       # `track_progress` forces tag mode, and tag mode renders only three issue
@@ -1727,6 +1821,8 @@ jobs:
               'issue-decompose.yml': 'clears in an always() step of its only job',
               'issue-triage.yml':    'not yet: a refused triage request keeps its label',
               'pr-iterate.yml':      'exempt: agent:iterate is loop state the App removes and re-adds; a refusal must not end the loop',
+              'pr-evidence.yml':     'clears in the script job when it serves no guide, and in an always() step of the guide job; a refused request keeps its label',
+              'pr-quiz.yml':         'clears in the plan job when it asks for no questions, and in an always() step of the generate job; a refused request keeps its label',
           }
           bad, shaped = [], set()
           for path in sorted(glob.glob('.github/workflows/*.yml')):

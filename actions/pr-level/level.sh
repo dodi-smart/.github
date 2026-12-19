@@ -23,9 +23,9 @@
 # Then the description may raise it: the level is the higher of the computed
 # one and a declared `L0`-`L3`. Lowering it means fixing the issue's Risk field.
 #
-# `elevated` is pr-review's flag and keeps pr-review's rule. It is true at L3,
-# and also when a sensitive path or a `sec:` label is all there is on a lane PR,
-# because pr-review elevates on those two alone. A lane PR stays L0 so its own
+# `elevated` is the flag pr-review deepens its review on; its gate reads it
+# from here. It is true at L3, and also when a sensitive path or a `sec:` label
+# is all there is on a lane PR, because those two alone have always elevated. A lane PR stays L0 so its own
 # merge lane is not held, and a review of it still runs at the deeper level.
 # The sensitive-path default and its matching (whitespace removed, case
 # ignored) are pr-review's; SENSITIVE_DEFAULT is the one copy outside it, and

@@ -92,8 +92,8 @@ echo "elevated agrees with pr-review"
 level "a lane PR on a sensitive path stays L0, review elevated" L0 true AUTHOR_KIND=automation HEAD_REF=chore/standards-sync FILES='.github/workflows/deploy.yml'
 level "a dependency PR with a sec: label stays L0, review elevated" L0 true AUTHOR_KIND=dependency LABELS='["sec:cve"]'
 
-# pr-review's elevation, copied from its gate step: what it calls elevated must
-# be elevated here, for every file list a person's PR can have.
+# The rule pr-review's gate applied before it took `elevated` from here: what
+# it called elevated must still be, for every file list a person's PR can have.
 pr_review_elevated() {
   local files="$1" labels="$2" pattern el=false
   pattern=$(printf '%s' "$SENS" | tr -d '[:space:]')

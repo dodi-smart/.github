@@ -102,12 +102,13 @@ jobs:
       checks: read
       actions: read
       pull-requests: read
+      issues: read
     outputs:
       proceed: ${{ steps.level.outputs.proceed }}
       mode:    ${{ steps.level.outputs.mode }}      # full | scoped
       scope:   ${{ steps.level.outputs.scope }}     # the scoped commits, space-separated
       level:   ${{ steps.level.outputs.level }}
-      elevated: ${{ steps.level.outputs.elevated }}  # true: sensitive paths or a sec: label
+      elevated: ${{ steps.level.outputs.elevated }}  # true: pr-level says so (L3, a sensitive path or a sec: label)
       reason:  ${{ steps.level.outputs.reason }}
       author-bot: ${{ steps.level.outputs.author-bot }}  # a trusted bot author, for allowed-bots
       ci:      ${{ steps.ci.outputs.summary }}
@@ -145,6 +146,14 @@ jobs:
             **.md
             docs/**
 
+      # The review level decides the depth: one rule for what is sensitive,
+      # shared with the checklist and the merge gate, not a second copy here.
+      - id: pr-level
+        if: steps.gate.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/pr-level@v1
+        with:
+          sensitive-paths: ${{ inputs.sensitive-paths }}
+
       - id: level
         env:
           PROCEED:   ${{ steps.gate.outputs.proceed }}
@@ -157,10 +166,11 @@ jobs:
           REPO:      ${{ github.repository }}
           BASE:      ${{ github.event.pull_request.base.sha }}
           HEAD:      ${{ github.event.pull_request.head.sha }}
-          LABELS:    ${{ toJson(github.event.pull_request.labels.*.name) }}
           FILES_PATH: ${{ steps.changed.outputs.files-path }}
           DOCS_ONLY: ${{ steps.changed.outputs.all-matched }}
-          SENSITIVE: ${{ inputs.sensitive-paths }}
+          PR_LEVEL:  ${{ steps.pr-level.outputs.level }}
+          PR_ELEVATED: ${{ steps.pr-level.outputs.elevated }}
+          PR_REASONS: ${{ steps.pr-level.outputs.reasons }}
           LEVEL:     ${{ inputs.level }}
           ELEVATED:  ${{ inputs.elevated-level }}
         run: |
@@ -197,15 +207,8 @@ jobs:
             fi
           fi
 
-          if [ "$proceed" = "true" ]; then
-            # Collapse the multi-line default into one ERE before matching.
-            pattern=$(printf '%s' "$SENSITIVE" | tr -d '[:space:]')
-            if printf '%s\n' "$files" | grep -qiE "$pattern"; then
-              level="$ELEVATED"; reason="sensitive paths touched"; elevated=true
-            fi
-            if printf '%s' "$LABELS" | grep -q '"sec:'; then
-              level="$ELEVATED"; reason="sec: label"; elevated=true
-            fi
+          if [ "$proceed" = "true" ] && [ "$PR_ELEVATED" = "true" ]; then
+            level="$ELEVATED"; elevated=true; reason="$PR_LEVEL: $PR_REASONS"
           fi
 
           {
@@ -537,6 +540,8 @@ jobs:
             echo "Reviewed \`${SHA:0:7}\` at depth \`$LEVEL\`${REASON:+ ($REASON)}. [Run]($RUN)."
             echo
             echo "Apply \`agent:review\` again for another pass. The label is cleared when this finishes, so re-applying it is a fresh request."
+            echo
+            echo "<sub>updated for ${SHA:0:7}</sub>"
           } > "$RUNNER_TEMP/review-verdict.md"
 
           [ -s "$body" ] && wrote=true || wrote=false

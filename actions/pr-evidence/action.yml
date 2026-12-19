@@ -1,0 +1,143 @@
+# A pull request's evidence: the review team, the comments it lives in, smoke
+# freshness, the gate, the index comment and the merge record. Thin wrapper;
+# the rules and the reasoning are in evidence.sh. No checkout: every input is
+# a payload value, a comment body or an API read.
+name: PR evidence
+description: Read a pull request's evidence from its comments, judge it for its level, and render the index comment and the merge record.
+
+inputs:
+  command:
+    description: 'team | state | guide-state | comments | smoke | checklist | checks | gate | size | substantive | guide-plan | ask | index | splice | record (see evidence.sh)'
+    required: true
+  repository:   { description: 'owner/repo', default: '${{ github.repository }}' }
+  number:       { description: 'Pull request number', default: '${{ github.event.pull_request.number || github.event.issue.number }}' }
+  token:        { description: 'Reads comments, compares and properties. Needs pull-requests: read.', default: '${{ github.token }}' }
+  properties:   { description: 'toJson(github.event.repository.custom_properties), whose review_team names the team; empty reads them from the repository (team)', default: '' }
+  author:       { description: "The pull request's author: the one whose smoke summary counts (comments)", default: '' }
+  app-login:    { description: "The org App's login, whose comments are the state (comments, record)", default: '' }
+  level:        { description: 'L0-L3 from actions/pr-level', default: '' }
+  reasons:      { description: "pr-level's reasons (index, record)", default: '' }
+  head-sha:     { description: 'The head commit (checks, guide-state, index)', default: '' }
+  head-tree:    { description: "The head commit's tree (smoke, guide-plan, record)", default: '' }
+  smoke-path:   { description: "The smoke summary comment's body, a file (smoke)", default: '' }
+  smoke-url:    { description: "The smoke summary comment's URL (smoke)", default: '' }
+  checklist-result: { description: "task-list's checklist result for the pre-merge list (checklist)", default: '' }
+  required-check: { description: 'The check run the gate reads on the head; empty reads none (checks)', default: '' }
+  checks:       { description: 'The checks command output (gate)', default: '' }
+  smoke:        { description: 'The smoke command output (gate, index, record)', default: '' }
+  checklist:    { description: 'The checklist command output (gate, index, record)', default: '' }
+  quiz:         { description: "The quiz's verified state, from actions/pr-quiz read (gate, index, record)", default: '' }
+  quiz-required: { description: '"true": the quiz holds the merge at L2 and up (gate, index)', default: 'false' }
+  state:        { description: "The index comment's state JSON (guide-state, ask, index, splice)", default: '' }
+  from:         { description: 'The head the guide or quiz was written for (substantive)', default: '' }
+  to:           { description: 'The head now (substantive)', default: '' }
+  from-tree:    { description: 'Its tree (substantive)', default: '' }
+  to-tree:      { description: 'The tree now (substantive)', default: '' }
+  from-size:    { description: 'The size then (substantive)', default: '' }
+  size:         { description: 'Changed lines outside tests and docs now (guide-state)', default: '' }
+  guide-url:    { description: 'The published review guide (guide-state)', default: '' }
+  event-action: { description: "The event's kind: a pull request action, smoke, comment or checks (guide-plan)", default: '' }
+  label:        { description: 'github.event.label.name (guide-plan)', default: '' }
+  guide:        { description: "The guide's entry in the index state (guide-plan)", default: '' }
+  substantive:  { description: 'The substantive command output (guide-plan)', default: '' }
+  guide-asked:  { description: 'The tree a guide was asked for in this run (index)', default: '' }
+  team:         { description: "The review team's slug (ask)", default: '' }
+  requested:    { description: 'The team once asked, to record (index)', default: '' }
+  guide-md-path: { description: "The review guide's Markdown twin, a file (index, splice)", default: '' }
+  index-path:   { description: 'The index comment as it is, a file: index keeps its guide section, splice changes only that (index, splice)', default: '' }
+  gate:         { description: 'The gate command output (index)', default: '' }
+  mention:      { description: 'The review team mention (index)', default: '' }
+  checklist-url: { description: 'Link to the checklist comment (index)', default: '' }
+  quiz-url:     { description: 'Link to the quiz comment (index)', default: '' }
+  record-url:   { description: 'Link to the merge record, kept in the state (index)', default: '' }
+  run-url:      { description: 'Link to the run (index)', default: '' }
+  pr-path:      { description: "pr-level's pr-path (ask, record)", default: '' }
+
+outputs:
+  team:         { description: "The review team's slug: empty when none, ? when it could not be read (team)", value: '${{ steps.run.outputs.team }}' }
+  mention:      { description: '@org/slug, empty when there is no team to ask (team)', value: '${{ steps.run.outputs.mention }}' }
+  smoke-summary-path: { description: 'comments', value: '${{ steps.run.outputs.smoke-summary-path }}' }
+  smoke-summary-url:  { description: 'comments', value: '${{ steps.run.outputs.smoke-summary-url }}' }
+  pr-checklist-url:   { description: 'comments', value: '${{ steps.run.outputs.pr-checklist-url }}' }
+  pr-checklist-id:    { description: 'comments', value: '${{ steps.run.outputs.pr-checklist-id }}' }
+  pr-checklist-node-id: { description: 'comments', value: '${{ steps.run.outputs.pr-checklist-node-id }}' }
+  pr-quiz-path:       { description: 'comments', value: '${{ steps.run.outputs.pr-quiz-path }}' }
+  pr-quiz-url:        { description: 'comments', value: '${{ steps.run.outputs.pr-quiz-url }}' }
+  pr-evidence-path:   { description: 'comments', value: '${{ steps.run.outputs.pr-evidence-path }}' }
+  pr-evidence-id:     { description: 'comments', value: '${{ steps.run.outputs.pr-evidence-id }}' }
+  pr-evidence-url:    { description: 'comments', value: '${{ steps.run.outputs.pr-evidence-url }}' }
+  smoke:        { description: 'smoke: {present, fresh, state, ok, level, verdict, tree, artifact, url}', value: '${{ steps.run.outputs.smoke }}' }
+  checklist:    { description: 'checklist: {present, items, ticked, open, complete, roles}', value: '${{ steps.run.outputs.checklist }}' }
+  checks:       { description: 'checks: success | pending | failure | unknown', value: '${{ steps.run.outputs.checks }}' }
+  state:        { description: 'gate: success | pending | failure. state, guide-state: the state JSON', value: '${{ steps.run.outputs.state }}' }
+  description:  { description: 'gate: the status description, at most 140 characters', value: '${{ steps.run.outputs.description }}' }
+  gate:         { description: 'gate: {state, blocking, parts, description}', value: '${{ steps.run.outputs.gate }}' }
+  size:         { description: 'size', value: '${{ steps.run.outputs.size }}' }
+  substantive:  { description: 'substantive: true | false', value: '${{ steps.run.outputs.substantive }}' }
+  action:       { description: 'guide-plan: generate | none', value: '${{ steps.run.outputs.action }}' }
+  reason:       { description: 'guide-plan', value: '${{ steps.run.outputs.reason }}' }
+  asked:        { description: 'guide-plan: the tree a guide is asked for, on generate', value: '${{ steps.run.outputs.asked }}' }
+  ask:          { description: 'ask: true when the review team is to be requested now', value: '${{ steps.run.outputs.ask }}' }
+  record:       { description: 'ask: true when the index should record the team as asked', value: '${{ steps.run.outputs.record }}' }
+  path:         { description: 'index, splice, record: the file written', value: '${{ steps.run.outputs.path }}' }
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        COMMAND:   ${{ inputs.command }}
+        REPO:      ${{ inputs.repository }}
+        PR:        ${{ inputs.number }}
+        GH_TOKEN:  ${{ inputs.token }}
+        PROPERTIES: ${{ inputs.properties }}
+        AUTHOR:    ${{ inputs.author }}
+        APP_LOGIN: ${{ inputs.app-login }}
+        LEVEL:     ${{ inputs.level }}
+        REASONS:   ${{ inputs.reasons }}
+        HEAD_SHA:  ${{ inputs.head-sha }}
+        HEAD_TREE: ${{ inputs.head-tree }}
+        SMOKE_PATH: ${{ inputs.smoke-path }}
+        SMOKE_URL: ${{ inputs.smoke-url }}
+        CHECKLIST_RESULT: ${{ inputs.checklist-result }}
+        REQUIRED_CHECK: ${{ inputs.required-check }}
+        CHECKS:    ${{ inputs.checks }}
+        SMOKE:     ${{ inputs.smoke }}
+        CHECKLIST: ${{ inputs.checklist }}
+        QUIZ:      ${{ inputs.quiz }}
+        QUIZ_REQUIRED: ${{ inputs.quiz-required }}
+        STATE:     ${{ inputs.state }}
+        FROM:      ${{ inputs.from }}
+        TO:        ${{ inputs.to }}
+        FROM_TREE: ${{ inputs.from-tree }}
+        TO_TREE:   ${{ inputs.to-tree }}
+        FROM_SIZE: ${{ inputs.from-size }}
+        SIZE:      ${{ inputs.size }}
+        GUIDE_URL: ${{ inputs.guide-url }}
+        EVENT_ACTION: ${{ inputs.event-action }}
+        LABEL:     ${{ inputs.label }}
+        GUIDE:     ${{ inputs.guide }}
+        SUBSTANTIVE: ${{ inputs.substantive }}
+        GUIDE_ASKED: ${{ inputs.guide-asked }}
+        TEAM:      ${{ inputs.team }}
+        REQUESTED: ${{ inputs.requested }}
+        GUIDE_MD_PATH: ${{ inputs.guide-md-path }}
+        INDEX_PATH: ${{ inputs.index-path }}
+        GATE:      ${{ inputs.gate }}
+        MENTION:   ${{ inputs.mention }}
+        CHECKLIST_URL: ${{ inputs.checklist-url }}
+        QUIZ_URL:  ${{ inputs.quiz-url }}
+        RECORD_URL: ${{ inputs.record-url }}
+        RUN_URL:   ${{ inputs.run-url }}
+        PR_PATH:   ${{ inputs.pr-path }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        case "$COMMAND" in
+          index|splice|record)
+            f=$(mktemp "$RUNNER_TEMP/evidence-$COMMAND.XXXXXX")
+            "$ACTION_PATH/evidence.sh" "$COMMAND" > "$f"
+            echo "path=$f" >> "$GITHUB_OUTPUT" ;;
+          *) "$ACTION_PATH/evidence.sh" "$COMMAND" ;;
+        esac

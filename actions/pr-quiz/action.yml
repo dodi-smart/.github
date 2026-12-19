@@ -1,0 +1,89 @@
+# The review quiz: plan, render, grade and read it. Thin wrapper; the rules and
+# the reasoning are in quiz.sh. No checkout: every input is a payload value, a
+# comment body or the model's questions file.
+name: PR quiz
+description: Plan, render, grade or read the review quiz, whose answer key is an HMAC under the org secret and never in the pull request.
+
+inputs:
+  command:
+    description: 'plan | render | stale | grade | read | post-record (see quiz.sh)'
+    required: true
+  key:
+    description: 'secrets.PR_QUIZ_KEY. Needed by render, grade and read; never printed.'
+    default: ''
+  repository: { description: 'owner/repo', default: '${{ github.repository }}' }
+  number:     { description: 'Pull request number', default: '${{ github.event.pull_request.number || github.event.issue.number }}' }
+  level:      { description: 'L0-L3 from actions/pr-level', default: '' }
+  risk:       { description: "The linked issue's Risk field: Critical at L3 asks 7 questions", default: '' }
+  event-action: { description: 'github.event.action (plan)', default: '' }
+  label:      { description: 'github.event.label.name (plan)', default: '' }
+  draft:      { description: 'github.event.pull_request.draft (plan)', default: 'false' }
+  state:      { description: 'A verified state, from read (plan, stale; render takes it as the previous one)', default: '' }
+  substantive: { description: "actions/pr-evidence substantive's output (plan)", default: '' }
+  questions-path: { description: "The model's questions file; the caller deletes it after (render)", default: '' }
+  count:      { description: 'Questions wanted; empty takes the level and risk (render)', default: '' }
+  head-sha:   { description: 'The head the questions are for (render), the head they are outdated for (stale), the head to post the record on (post-record)', default: '' }
+  digest:     { description: "The body's record, from render, stale or grade (post-record)", default: '' }
+  head-tree:  { description: 'Its tree (render)', default: '' }
+  size:       { description: "actions/pr-evidence size's output (render)", default: '' }
+  team:       { description: "The review team's slug from the review_team property, shown in the comment (render; grade reads it from properties when empty)", default: '' }
+  reason:     { description: 'Why the questions are stale (stale)', default: '' }
+  body-path:  { description: 'The comment body, a file (read; stale takes it as the body now)', default: '' }
+  author:     { description: "The pull request's author, who never answers (grade)", default: '' }
+  properties: { description: "The repository's custom properties as JSON, whose review_team names the team that answers (grade); empty reads them from the repository", default: '' }
+  comment-id: { description: 'The quiz comment, graded from its edit history (grade)', default: '' }
+  comment-node-id: { description: "Its GraphQL node id, which saves a read (grade)", default: '' }
+  app-login:  { description: "The org App's login, the only poster of a record that counts (read) and of a comment that counts (grade)", default: '' }
+  members:    { description: "app-token's members output: \"false\" lets anyone with write access but the author answer while the token cannot read the review team (grade)", default: '' }
+  token:      { description: 'The App token: reads commit statuses (read), the edit history and the team (grade), posts the record (post-record)', default: '' }
+
+outputs:
+  action:     { description: 'plan: generate | stale | none', value: '${{ steps.run.outputs.action }}' }
+  count:      { description: 'plan: questions for the level', value: '${{ steps.run.outputs.count }}' }
+  reason:     { description: 'plan: why', value: '${{ steps.run.outputs.reason }}' }
+  ok:         { description: 'render: "true" when the questions were usable', value: '${{ steps.run.outputs.ok }}' }
+  why:        { description: 'render: why they were not', value: '${{ steps.run.outputs.why }}' }
+  body-path:  { description: 'render, stale, grade: the body to write', value: '${{ steps.run.outputs.body-path }}' }
+  changed:    { description: 'stale, grade: "true" when the body must be written back (render: always)', value: '${{ steps.run.outputs.changed }}' }
+  state:      { description: 'The state, verified (read) or new', value: '${{ steps.run.outputs.state }}' }
+  status:     { description: 'absent | invalid | open | failed | passed | regenerating | walkthrough | walkthrough-done', value: '${{ steps.run.outputs.status }}' }
+  result:     { description: 'grade: pass | fail | walkthrough | none (nothing submitted)', value: '${{ steps.run.outputs.result }}' }
+  regenerate: { description: 'grade: "true" when both attempts failed and the one regeneration is due', value: '${{ steps.run.outputs.regenerate }}' }
+  head:       { description: 'render, stale, grade: the commit the record is posted on', value: '${{ steps.run.outputs.head }}' }
+  digest:     { description: 'render, stale, grade: the record to post with the body, as the status description', value: '${{ steps.run.outputs.digest }}' }
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        COMMAND:  ${{ inputs.command }}
+        KEY:      ${{ inputs.key }}
+        REPO:     ${{ inputs.repository }}
+        PR:       ${{ inputs.number }}
+        LEVEL:    ${{ inputs.level }}
+        RISK:     ${{ inputs.risk }}
+        EVENT_ACTION: ${{ inputs.event-action }}
+        LABEL:    ${{ inputs.label }}
+        DRAFT:    ${{ inputs.draft }}
+        STATE:    ${{ inputs.state }}
+        SUBSTANTIVE: ${{ inputs.substantive }}
+        QUESTIONS_PATH: ${{ inputs.questions-path }}
+        COUNT:    ${{ inputs.count }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        TREE:     ${{ inputs.head-tree }}
+        SIZE:     ${{ inputs.size || '0' }}
+        TEAM:     ${{ inputs.team }}
+        REASON:   ${{ inputs.reason }}
+        BODY_PATH: ${{ inputs.body-path }}
+        AUTHOR:   ${{ inputs.author }}
+        PROPERTIES: ${{ inputs.properties }}
+        COMMENT_ID: ${{ inputs.comment-id }}
+        COMMENT_NODE_ID: ${{ inputs.comment-node-id }}
+        DIGEST:   ${{ inputs.digest }}
+        APP_LOGIN: ${{ inputs.app-login }}
+        MEMBERS:  ${{ inputs.members }}
+        GH_TOKEN: ${{ inputs.token }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: '"$ACTION_PATH/quiz.sh" "$COMMAND"'

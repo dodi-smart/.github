@@ -1,3 +1,9 @@
+## [1.66.0](https://github.com/dodi-smart/.github/compare/v1.65.1...v1.66.0) (2026-12-19)
+
+### ✨ Features
+
+* **pr-checklist:** add the review level, the PR checklist and submit-box grading from the edit history ([#289](https://github.com/dodi-smart/.github/issues/289)) ([4daa7e6](https://github.com/dodi-smart/.github/commit/4daa7e67050c24b44a2b91bb87dd798f0b262902))
+
 ## [1.65.1](https://github.com/dodi-smart/.github/compare/v1.65.0...v1.65.1) (2026-12-17)
 
 ### 🐛 Bug Fixes

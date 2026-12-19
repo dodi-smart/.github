@@ -6,6 +6,11 @@
 #   checklist.sh build    -> the items for LEVEL and PHASE, as JSON
 #   checklist.sh verify   -> {"<id>": true|false|null} for the automatic items
 #   checklist.sh run      -> grade the comment and render it again, with the result
+#   checklist.sh history  -> a comment's edit history cut at the App's newest version
+#   checklist.sh team     -> the review team's slug from the `review_team` property
+#   checklist.sh may ROLE LOGIN BOT -> nothing when LOGIN may submit for ROLE, else why not
+#   checklist.sh canon    < BODY -> the body as text to compare
+# The last four are what pr-quiz shares, so its submit follows the same rules.
 #
 # Items come from checklists/default.yml at this action's ref, changed by the
 # repository's override file read from the BASE branch (see default.yml), so a
@@ -478,5 +483,9 @@ case "${1:-}" in
   build)  build ;;
   verify) verify ;;
   run)    run ;;
-  *) echo "usage: checklist.sh build|verify|run" >&2; exit 2 ;;
+  history) history ;;
+  team)   team ;;
+  may)    shift; may "$@" ;;
+  canon)  canon ;;
+  *) echo "usage: checklist.sh build|verify|run|history|team|may|canon" >&2; exit 2 ;;
 esac

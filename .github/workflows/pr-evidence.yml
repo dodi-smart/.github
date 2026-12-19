@@ -1,0 +1,777 @@
+# Reusable: a pull request's evidence, its index comment, the review guide, the
+# review request and the one status that gates the merge, `evidence / gate`.
+#
+# Evidence lives in three places by kind, and only one of them is trusted:
+#   - artifacts (the review guide, the smoke report, the merge record) are
+#     views. Anyone with write access can overwrite one by number, and a PUT by
+#     name matches only the same identity's, so no rule here reads one.
+#   - state lives in comments: the checklist and the quiz, which the org App
+#     keeps, and the smoke summary, the author's own comment, which counts only
+#     when its author is the pull request's.
+#   - `evidence / gate` is posted by the App on every event, from the level
+#     and those comments. A ruleset requires it and pins it to the App.
+#
+# Two jobs:
+#   evidence  scripts only, on every event: the level, the comments read once,
+#             the pre-merge checklist graded from its edit history, smoke
+#             freshness by tree, the required check, the quiz state, the gate
+#             and the `pr-evidence` index comment. What a dropped run would
+#             have done is read from state, not from the event: a guide is
+#             asked for while none is recorded, the review team while the
+#             index does not record it asked and no one reviewed, the merge
+#             record while a merged pull request has none. It never runs a
+#             model.
+#   guide     a model, never on a push: the `review-guide` skill from the org
+#             plugins writes an HTML guide and its Markdown twin. The App
+#             publishes the HTML as the `review-guide` artifact (L2 and up)
+#             and splices the Markdown into the index comment as it is then.
+#             A push only marks the guide outdated; a new one comes with the
+#             next ready for review, review request, `agent:evidence` or smoke
+#             report (pr-ready ran again), and only for a substantive change.
+#
+# Nothing checks out the pull request's code. The evidence job reads the API
+# and the payload; the guide job checks out the base commit for context and
+# reads the change through the API. Both are safe on `pull_request_target`.
+#
+# Caller:
+#   on:
+#     pull_request_target: { types: [opened, reopened, ready_for_review, review_requested, synchronize, edited, labeled, closed] }
+#     issue_comment: { types: [created, edited] }
+#     workflow_run: { workflows: ['PR Checks'], types: [completed] }
+#   jobs:
+#     # Builds the lists; a tick on the pre-merge one is graded by evidence.
+#     checklist:
+#       if: github.event_name != 'issue_comment' || contains(github.event.comment.body, '<!-- dodi-sticky: post-merge -->')
+#       uses: dodi-smart/.github/.github/workflows/pr-checklist.yml@v1
+#       secrets: inherit
+#     quiz:
+#       uses: dodi-smart/.github/.github/workflows/pr-quiz.yml@v1
+#       secrets: inherit
+#     evidence:
+#       uses: dodi-smart/.github/.github/workflows/pr-evidence.yml@v1
+#       secrets: inherit
+#
+# The gate reads the checklist graded from the comment's edit history, never
+# the boxes in it: anyone with write access can tick a box. A person's tick is
+# graded here and gated in the same job, which also writes the comment back.
+# On a pull request event pr-checklist writes it, so this job only grades.
+#
+# The required check is read on the head, not taken from the checklist's
+# checks-green box: no run fires when the check finishes, so the box lags.
+# `workflow_run` on that workflow is what refreshes the gate when it does.
+# A run from a fork names no pull request, so a fork's gate is refreshed by
+# its next event instead.
+name: PR Evidence
+
+on:
+  workflow_call:
+    inputs:
+      # "true": the quiz holds the merge at L2 and up. Until then it is shown
+      # as advisory.
+      quiz-required: { type: boolean, default: false }
+      # Write the review guide with a model. false keeps everything else.
+      guide: { type: boolean, default: true }
+      # pr-level's knobs, the same as pr-checklist's. Pass the same values to both.
+      sensitive-paths: { type: string, default: '' }
+      small-lines:    { type: string, default: '150' }
+      large-lines:    { type: string, default: '800' }
+      # The check run the gate reads on the head, as merge-gate names it.
+      required-check: { type: string, default: 'checks / PR Checks' }
+      # pr-checklist's override, so the list graded here is the same list.
+      override: { type: string, default: '.github/pr-checklist.yml' }
+      # The guide job's runner, through actions/pick-runner. The review-guide
+      # skill needs python3, which the job installs when the runner lacks it.
+      runner-weight: { type: string, default: 'light' }   # light | heavy | agent | apple | hosted
+      runner-labels: { type: string, default: '' }        # explicit selector; wins over runner-weight
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: { required: false }
+      GH_APP_CLIENT_ID:        { required: false }
+      GH_APP_PRIVATE_KEY:      { required: false }
+      PR_QUIZ_KEY:             { required: false }   # verifies the quiz comment's state
+      AGENT_ENV_SECRET:        { required: false }
+    outputs:
+      level:
+        description: 'L0-L3'
+        value: ${{ jobs.evidence.outputs.level }}
+      gate:
+        description: 'success | pending | failure: the state posted as evidence / gate'
+        value: ${{ jobs.evidence.outputs.gate-state }}
+
+# Every job grants its own.
+permissions: {}
+
+jobs:
+  # The `if:` is the payload filter. A pull request event: not a draft, a
+  # closed one only when merged, a label only when it requests the guide, an
+  # edit only of its title, body or base by a person, a review request only by
+  # a person (the App's own follows a run that already asked). A comment: the
+  # smoke summary by a person (the author check is the script's), the checklist
+  # as a person ticks a Submit or Reopen box or the App first writes it, and the quiz only as the App
+  # writes it, and only when its status changed: the state is written with
+  # sorted keys, so `"status":"<s>"` is literal text, and a tick costs no run.
+  # Never this workflow's own comment. A finished PR Checks run on a pull
+  # request of this repository, not cancelled or skipped: the required check
+  # may have turned. A cancelled run is one a push replaced, and the new head's
+  # check is still pending.
+  evidence:
+    if: >-
+      (startsWith(github.event_name, 'pull_request')
+        && github.event.pull_request.draft != true
+        && contains(fromJSON('["opened","reopened","ready_for_review","review_requested","synchronize","edited","labeled","closed"]'), github.event.action)
+        && (github.event.action != 'closed' || github.event.pull_request.merged == true)
+        && (github.event.action != 'labeled' || github.event.label.name == 'agent:evidence')
+        && (github.event.action != 'review_requested' || github.event.sender.type != 'Bot')
+        && (github.event.action != 'edited' || (github.event.sender.type != 'Bot'
+          && (github.event.changes.title || github.event.changes.body || github.event.changes.base))))
+      || (github.event_name == 'issue_comment'
+        && contains(fromJSON('["created","edited"]'), github.event.action)
+        && github.event.issue.pull_request && github.event.issue.state == 'open'
+        && ((contains(github.event.comment.body, '<!-- dodi-sticky: smoke-summary -->') && github.event.sender.type != 'Bot')
+          || (contains(github.event.comment.body, '<!-- dodi-sticky: pr-checklist -->') && github.event.comment.user.type == 'Bot'
+            && (github.event.action == 'created' || (github.event.sender.type != 'Bot'
+              && (contains(github.event.comment.body, '[x] Submit') || contains(github.event.comment.body, '[x] Reopen')))))
+          || (contains(github.event.comment.body, '<!-- dodi-sticky: pr-quiz -->') && github.event.comment.user.type == 'Bot' && github.event.sender.type == 'Bot'
+            && (github.event.action == 'created'
+              || contains(github.event.changes.body.from, '"status":"open"') != contains(github.event.comment.body, '"status":"open"')
+              || contains(github.event.changes.body.from, '"status":"failed"') != contains(github.event.comment.body, '"status":"failed"')
+              || contains(github.event.changes.body.from, '"status":"passed"') != contains(github.event.comment.body, '"status":"passed"')
+              || contains(github.event.changes.body.from, '"status":"regenerating"') != contains(github.event.comment.body, '"status":"regenerating"')
+              || contains(github.event.changes.body.from, '"status":"walkthrough"') != contains(github.event.comment.body, '"status":"walkthrough"')
+              || contains(github.event.changes.body.from, '"status":"walkthrough-done"') != contains(github.event.comment.body, '"status":"walkthrough-done"')))))
+      || (github.event_name == 'workflow_run'
+        && github.event.workflow_run.head_repository.full_name == github.repository
+        && github.event.workflow_run.pull_requests[0].number
+        && !contains(fromJSON('["cancelled","skipped"]'), github.event.workflow_run.conclusion))
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    # In order. GitHub keeps one pending run and drops the one before it, which
+    # costs nothing: every run reads the whole state again, and what an event
+    # would have started is decided from that state.
+    concurrency:
+      group: pr-evidence-${{ github.repository }}-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: read
+      statuses: read
+    env:
+      PR_NUMBER:    ${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
+      # What the guide plan acts on: the pull request action, or the smoke
+      # summary, another comment, or a finished check run.
+      EVENT_KIND: >-
+        ${{ github.event_name == 'workflow_run' && 'checks'
+          || github.event_name == 'issue_comment' && (contains(github.event.comment.body, '<!-- dodi-sticky: smoke-summary -->') && 'smoke' || 'comment')
+          || github.event.action }}
+      HAS_QUIZ_KEY: ${{ secrets.PR_QUIZ_KEY != '' }}
+      HAS_AGENT:    ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+      RUN_URL:      ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    outputs:
+      level:      ${{ steps.level.outputs.level }}
+      gate-state: ${{ steps.gate.outputs.state }}
+      guide:      ${{ steps.decide.outputs.guide }}
+      runner:     ${{ steps.pick.outputs.runner }}
+      reasons:    ${{ steps.level.outputs.reasons }}
+      elevated:   ${{ steps.level.outputs.elevated }}
+      number:     ${{ env.PR_NUMBER }}
+      base:       ${{ steps.head.outputs.base }}
+      head:       ${{ steps.head.outputs.sha }}
+      tree:       ${{ steps.head.outputs.tree }}
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+
+      # A finished check run carries no pull request, so the gate reads its
+      # labels live from the number, as it does on every event.
+      - id: agent-gate
+        uses: dodi-smart/.github/actions/agent-gate@v1
+        with:
+          labels:        ${{ github.event.issue.number && toJson(github.event.issue.labels.*.name) || github.event.pull_request && toJson(github.event.pull_request.labels.*.name) || '[]' }}
+          number:        ${{ env.PR_NUMBER }}
+          event-name:    ${{ github.event_name }}
+          event-action:  ${{ github.event.action }}
+          label:         ${{ github.event.label.name }}
+          request-label: 'agent:evidence'
+          author:        ${{ github.event.pull_request.user.login || github.event.issue.user.login }}
+          draft:         ${{ github.event.pull_request.draft }}
+          events:        'pull_request_target pull_request issue_comment workflow_run'
+          bots:          'allow'
+
+      # What the payload of the other events has, read once for a finished
+      # check run: a pull request that is open and not a draft, or merged (a
+      # check run finishing after the merge took the merge event's place in the
+      # queue, and the merge record is still owed), and its labels.
+      - id: pr
+        if: steps.agent-gate.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO:     ${{ github.repository }}
+          EVENT:    ${{ github.event_name }}
+          LABELS:   ${{ github.event.issue.number && toJson(github.event.issue.labels.*.name) || toJson(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = workflow_run ]; then
+            pr=$(gh api "/repos/$REPO/pulls/$PR_NUMBER")
+            if [ "$(jq -r '(.state == "open" and (.draft | not)) or .merged' <<<"$pr")" != true ]; then
+              echo "pull request #$PR_NUMBER is closed or a draft"; echo "proceed=false" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            LABELS=$(jq -c '[.labels[].name]' <<<"$pr")
+          fi
+          { echo "proceed=true"; echo "labels=$LABELS"; } >> "$GITHUB_OUTPUT"
+
+      - id: level
+        if: steps.pr.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/pr-level@v1
+        with:
+          number:          ${{ env.PR_NUMBER }}
+          sensitive-paths: ${{ inputs.sensitive-paths }}
+          small-lines:     ${{ inputs.small-lines }}
+          large-lines:     ${{ inputs.large-lines }}
+
+      # Members: read only to grade the checklist, and only when the
+      # `review_team` property names a team or the payload carries none; an App
+      # not granted it yet still gets a token (`members` is "false"). Contents:
+      # read for the head tree a submit is held to.
+      - id: app
+        if: steps.level.outcome == 'success'
+        uses: dodi-smart/.github/actions/app-token@v1
+        with:
+          client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permissions: ${{ format('contents:read issues:write pull-requests:write statuses:write{0}', (github.event.repository.custom_properties.review_team || !github.event.repository.custom_properties) && ' members:read' || '') }}
+
+      # Only the App posts the gate and keeps the comments, so without it there
+      # is nothing this run may write.
+      - id: head
+        if: steps.app.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO:     ${{ github.repository }}
+          PR_PATH:  ${{ steps.level.outputs.pr-path }}
+          APP:      ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          # A comment's payload does not say whether the pull request is a
+          # draft; a draft gets no guide, no review request and no gate.
+          if [ "$(jq -r '.draft // false' "$PR_PATH")" = true ]; then
+            echo "pull request #$PR_NUMBER is a draft"; echo "proceed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ -z "$APP" ]; then
+            echo "::warning title=pr-evidence::GH_APP_CLIENT_ID is not set, so evidence / gate was not posted. Only the org App posts it, because a ruleset trusts that one source."
+            echo "proceed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          sha=$(jq -r .head.sha "$PR_PATH")
+          tree=$(gh api "/repos/$REPO/git/commits/$sha" --jq .tree.sha)
+          {
+            echo "proceed=true"
+            echo "sha=$sha"
+            echo "tree=$tree"
+            echo "base=$(jq -r .base.sha "$PR_PATH")"
+            echo "merged=$(jq -r '.merged // false' "$PR_PATH")"
+            echo "author=$(jq -r .user.login "$PR_PATH")"
+          } >> "$GITHUB_OUTPUT"
+          echo "head ${sha:0:7}, tree ${tree:0:7}"
+
+      - id: team
+        if: steps.head.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:    team
+          properties: ${{ toJson(github.event.repository.custom_properties) }}
+          token:      ${{ steps.app.outputs.token }}
+
+      # One listing for the four comments this reads.
+      - id: comments
+        if: steps.head.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:   comments
+          number:    ${{ env.PR_NUMBER }}
+          author:    ${{ steps.head.outputs.author }}
+          app-login: ${{ steps.app.outputs.login }}
+
+      # Only the body the App last recorded counts: a passed quiz pasted back
+      # from the comment's edit history verifies, but is not the record.
+      - id: quiz
+        if: steps.head.outputs.proceed == 'true' && env.HAS_QUIZ_KEY == 'true' && steps.comments.outputs.pr-quiz-path != ''
+        uses: dodi-smart/.github/actions/pr-quiz@v1
+        with:
+          command:   read
+          key:       ${{ secrets.PR_QUIZ_KEY }}
+          body-path: ${{ steps.comments.outputs.pr-quiz-path }}
+          app-login: ${{ steps.app.outputs.login }}
+          token:     ${{ steps.app.outputs.token }}
+
+      - id: smoke
+        if: steps.head.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:    smoke
+          number:     ${{ env.PR_NUMBER }}
+          smoke-path: ${{ steps.comments.outputs.smoke-summary-path }}
+          smoke-url:  ${{ steps.comments.outputs.smoke-summary-url }}
+          head-tree:  ${{ steps.head.outputs.tree }}
+          level:      ${{ steps.level.outputs.level }}
+
+      # The pre-merge checklist, graded here from the comment's edit history,
+      # so a person's tick is graded and gated in one job. On a pull request
+      # event pr-checklist writes the comment, so this only grades: the node id
+      # alone, and no required check, which the checks step reads for the gate.
+      # On any other event the comment is written back when it changed: a
+      # submit frozen or refused, or checks-green turned.
+      - id: graded
+        if: steps.head.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/task-list@v1
+        with:
+          command:         checklist
+          level:           ${{ steps.level.outputs.level }}
+          reasons:         ${{ steps.level.outputs.reasons }}
+          phase:           pre
+          author:          ${{ steps.head.outputs.author }}
+          comment-id:      ${{ !startsWith(github.event_name, 'pull_request') && steps.comments.outputs.pr-checklist-id || '' }}
+          comment-node-id: ${{ steps.comments.outputs.pr-checklist-node-id }}
+          app-slug:        ${{ steps.app.outputs.app-slug }}
+          members:         ${{ steps.app.outputs.members }}
+          properties:      ${{ toJson(github.event.repository.custom_properties) }}
+          labels:          ${{ steps.pr.outputs.labels }}
+          issue-type:      ${{ steps.level.outputs.type }}
+          issue:           ${{ steps.level.outputs.issue }}
+          files-path:      ${{ steps.level.outputs.files-path }}
+          pr-path:         ${{ steps.level.outputs.pr-path }}
+          override:        ${{ inputs.override }}
+          required-check:  ${{ !startsWith(github.event_name, 'pull_request') && inputs.required-check || '' }}
+          token:           ${{ steps.app.outputs.token }}
+
+      - if: steps.graded.outputs.changed == 'true' && !startsWith(github.event_name, 'pull_request')
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       pr-checklist
+          id:        ${{ steps.comments.outputs.pr-checklist-id }}
+          author:    ${{ steps.app.outputs.app-slug }}
+          body-file: ${{ steps.graded.outputs.body-path }}
+          number:    ${{ env.PR_NUMBER }}
+          token:     ${{ steps.app.outputs.token }}
+
+      - id: checklist
+        if: steps.head.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:          checklist
+          checklist-result: ${{ steps.graded.outputs.result }}
+
+      - id: checks
+        if: steps.head.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:        checks
+          head-sha:       ${{ steps.head.outputs.sha }}
+          required-check: ${{ inputs.required-check }}
+
+      # The index comment's state: the head, the guide, the team once asked
+      # and the merge record.
+      - id: stored
+        if: steps.head.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:    state
+          index-path: ${{ steps.comments.outputs.pr-evidence-path }}
+
+      # Only an event that may bring a new guide asks whether the change since
+      # the last one is substantive: one compare.
+      - id: substantive
+        if: >-
+          steps.head.outputs.proceed == 'true'
+          && contains(fromJSON('["opened","reopened","ready_for_review","review_requested","smoke"]'), env.EVENT_KIND)
+          && fromJSON(steps.stored.outputs.state || '{}').guide.head != ''
+          && fromJSON(steps.stored.outputs.state || '{}').guide.tree != steps.head.outputs.tree
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:   substantive
+          number:    ${{ env.PR_NUMBER }}
+          from:      ${{ fromJSON(steps.stored.outputs.state || '{}').guide.head }}
+          to:        ${{ steps.head.outputs.sha }}
+          from-tree: ${{ fromJSON(steps.stored.outputs.state || '{}').guide.tree }}
+          to-tree:   ${{ steps.head.outputs.tree }}
+          from-size: ${{ fromJSON(steps.stored.outputs.state || '{}').guide.size }}
+
+      - id: plan
+        if: steps.head.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:      guide-plan
+          event-action: ${{ env.EVENT_KIND }}
+          label:        ${{ github.event.label.name }}
+          level:        ${{ steps.level.outputs.level }}
+          guide:        ${{ toJSON(fromJSON(steps.stored.outputs.state || '{}').guide) }}
+          head-tree:    ${{ steps.head.outputs.tree }}
+          substantive:  ${{ steps.substantive.outputs.substantive }}
+
+      # A model runs only on generate, and only with a token to run it with.
+      - id: decide
+        if: steps.plan.outcome == 'success'
+        env:
+          ACTION:  ${{ steps.plan.outputs.action }}
+          ENABLED: ${{ inputs.guide }}
+        run: |
+          guide=false
+          if [ "$ACTION" = generate ] && [ "$ENABLED" = true ]; then
+            if [ "$HAS_AGENT" = true ]; then guide=true; else echo "::warning title=No review guide::CLAUDE_CODE_OAUTH_TOKEN is not set."; fi
+          fi
+          echo "guide=$guide" >> "$GITHUB_OUTPUT"
+
+      - id: pick
+        if: steps.decide.outputs.guide == 'true'
+        uses: dodi-smart/.github/actions/pick-runner@v1
+        with:
+          weight: ${{ inputs.runner-weight }}
+          labels: ${{ inputs.runner-labels }}
+
+      # A request this run does not serve is cleared, so asking again works.
+      - if: >-
+          github.event.action == 'labeled' && steps.plan.outcome == 'success'
+          && steps.decide.outputs.guide != 'true'
+        uses: dodi-smart/.github/actions/clear-request-label@v1
+        with:
+          number: ${{ env.PR_NUMBER }}
+          label:  agent:evidence
+          token:  ${{ steps.app.outputs.token }}
+
+      # pr-ready ran again: an outdated quiz asks for new questions through its
+      # request label, since a comment event does not start the quiz's model.
+      - if: >-
+          env.EVENT_KIND == 'smoke' && steps.head.outputs.merged != 'true'
+          && fromJSON(steps.quiz.outputs.state || '{}').status == 'regenerating'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO:     ${{ github.repository }}
+        run: |
+          gh api "/repos/$REPO/issues/$PR_NUMBER/labels" -f "labels[]=agent:quiz" --silent \
+            && echo "asked for new quiz questions" \
+            || echo "::warning title=New questions not requested::the agent:quiz label could not be applied."
+
+      - id: gate
+        if: steps.head.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:       gate
+          level:         ${{ steps.level.outputs.level }}
+          smoke:         ${{ steps.smoke.outputs.smoke }}
+          checklist:     ${{ steps.checklist.outputs.checklist }}
+          checks:        ${{ steps.checks.outputs.checks }}
+          quiz:          ${{ steps.quiz.outputs.state }}
+          quiz-required: ${{ inputs.quiz-required }}
+
+      - name: Post evidence / gate
+        if: steps.gate.outcome == 'success' && steps.head.outputs.merged != 'true'
+        env:
+          GH_TOKEN:    ${{ steps.app.outputs.token }}
+          REPO:        ${{ github.repository }}
+          SHA:         ${{ steps.head.outputs.sha }}
+          STATE:       ${{ steps.gate.outputs.state }}
+          DESCRIPTION: ${{ steps.gate.outputs.description }}
+          TARGET:      ${{ steps.comments.outputs.pr-evidence-url || env.RUN_URL }}
+        run: |
+          set -euo pipefail
+          if gh api -X POST "/repos/$REPO/statuses/$SHA" -f state="$STATE" -f context='evidence / gate' \
+               -f description="$DESCRIPTION" -f target_url="$TARGET" --silent; then
+            echo "evidence / gate: $STATE on ${SHA:0:7}"
+          else
+            echo "::warning title=No gate status::The org App could not post evidence / gate. It needs the Commit statuses: write permission."
+          fi
+
+      # The review team, asked once from the repository property, so no
+      # repository names a person: on the first run that finds it neither
+      # recorded, nor requested, nor already reviewing.
+      - id: ask
+        if: steps.head.outputs.proceed == 'true' && steps.head.outputs.merged != 'true' && steps.team.outputs.mention != ''
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command: ask
+          number:  ${{ env.PR_NUMBER }}
+          team:    ${{ steps.team.outputs.team }}
+          state:   ${{ steps.stored.outputs.state }}
+          pr-path: ${{ steps.level.outputs.pr-path }}
+          token:   ${{ steps.app.outputs.token }}
+
+      - id: request
+        if: steps.ask.outputs.ask == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO:     ${{ github.repository }}
+          TEAM:     ${{ steps.team.outputs.team }}
+        run: |
+          if gh api "/repos/$REPO/pulls/$PR_NUMBER/requested_reviewers" -f "team_reviewers[]=$TEAM" --silent 2>/dev/null; then
+            echo "requested a review from $TEAM"; echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Review team not requested::$TEAM could not be asked. The team needs read access to this repository, and the App needs Pull requests: write."
+          fi
+
+      # ------------------------------------------------ once merged
+      # Until the index records it, so a run that took the merge event's place
+      # writes it all the same.
+      - id: record
+        if: >-
+          steps.head.outputs.merged == 'true'
+          && fromJSON(steps.stored.outputs.state || '{}').record == ''
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:        record
+          pr-path:        ${{ steps.level.outputs.pr-path }}
+          level:          ${{ steps.level.outputs.level }}
+          reasons:        ${{ steps.level.outputs.reasons }}
+          head-tree:      ${{ steps.head.outputs.tree }}
+          app-login:      ${{ steps.app.outputs.login }}
+          smoke:          ${{ steps.smoke.outputs.smoke }}
+          quiz:           ${{ steps.quiz.outputs.state }}
+          checklist:      ${{ steps.checklist.outputs.checklist }}
+
+      - id: publish-record
+        if: steps.record.outcome == 'success'
+        uses: dodi-smart/.github/actions/pr-artifact@v1
+        with:
+          name:   merge-record
+          file:   ${{ steps.record.outputs.path }}
+          type:   generic
+          commit: ${{ steps.head.outputs.sha }}
+          number: ${{ env.PR_NUMBER }}
+          token:  ${{ steps.app.outputs.token }}
+
+      # ------------------------------------------------ the index comment
+      # Read again just before it is rendered: the guide job splices its part
+      # in while this job runs, and the body read at the start would put back
+      # the guide that replaced it, which no later run asks for again.
+      - id: fresh
+        if: steps.head.outputs.proceed == 'true' && steps.comments.outputs.pr-evidence-id != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO:     ${{ github.repository }}
+          ID:       ${{ steps.comments.outputs.pr-evidence-id }}
+          OLD:      ${{ steps.comments.outputs.pr-evidence-path }}
+          OUT:      ${{ runner.temp }}/index-fresh.md
+        run: |
+          set -euo pipefail
+          # Unreadable now: the body read at the start is the best there is.
+          if body=$(gh api "/repos/$REPO/issues/comments/$ID" --jq .body 2>/dev/null) && [ -n "$body" ]; then
+            printf '%s\n' "$body" | tr -d '\r' > "$OUT"
+          else
+            cp "$OLD" "$OUT"
+          fi
+          echo "path=$OUT" >> "$GITHUB_OUTPUT"
+
+      - id: index
+        if: steps.gate.outcome == 'success'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:       index
+          state:         ${{ steps.stored.outputs.state }}
+          level:         ${{ steps.level.outputs.level }}
+          reasons:       ${{ steps.level.outputs.reasons }}
+          head-sha:      ${{ steps.head.outputs.sha }}
+          gate:          ${{ steps.gate.outputs.gate }}
+          smoke:         ${{ steps.smoke.outputs.smoke }}
+          checklist:     ${{ steps.checklist.outputs.checklist }}
+          quiz:          ${{ steps.quiz.outputs.state }}
+          quiz-required: ${{ inputs.quiz-required }}
+          mention:       ${{ steps.team.outputs.mention }}
+          checklist-url: ${{ steps.comments.outputs.pr-checklist-url }}
+          quiz-url:      ${{ steps.comments.outputs.pr-quiz-url }}
+          record-url:    ${{ steps.publish-record.outputs.url }}
+          guide-asked:   ${{ steps.decide.outputs.guide == 'true' && steps.plan.outputs.asked || '' }}
+          requested:     ${{ (steps.ask.outputs.record == 'true' || steps.request.outputs.ok == 'true') && steps.team.outputs.team || '' }}
+          run-url:       ${{ env.RUN_URL }}
+          index-path:    ${{ steps.fresh.outputs.path || steps.comments.outputs.pr-evidence-path }}
+
+      # Written only when it changed: most events leave the table as it was.
+      - id: unchanged
+        if: steps.index.outcome == 'success' && steps.comments.outputs.pr-evidence-path != ''
+        env:
+          OLD: ${{ steps.fresh.outputs.path || steps.comments.outputs.pr-evidence-path }}
+          NEW: ${{ steps.index.outputs.path }}
+        run: |
+          # The comment as stored is the marker, a blank line and the body.
+          if [ -s "$OLD" ] && diff -q <(tail -n +3 "$OLD" | tr -d '\r' | sed -e 's/[[:space:]]*$//') \
+                                     <(tr -d '\r' < "$NEW" | sed -e 's/[[:space:]]*$//') >/dev/null; then
+            echo "same=true" >> "$GITHUB_OUTPUT"; echo "index comment unchanged"
+          fi
+
+      - if: steps.index.outcome == 'success' && steps.unchanged.outputs.same != 'true'
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       pr-evidence
+          author:    ${{ steps.app.outputs.app-slug }}
+          id:        ${{ steps.comments.outputs.pr-evidence-id }}
+          body-file: ${{ steps.index.outputs.path }}
+          number:    ${{ env.PR_NUMBER }}
+          token:     ${{ steps.app.outputs.token }}
+
+  # The review guide: a model, on an event that is not a push, on the runner
+  # the evidence job picked.
+  guide:
+    needs: [evidence]
+    if: needs.evidence.outputs.guide == 'true'
+    runs-on: ${{ fromJson(needs.evidence.outputs.runner) }}
+    timeout-minutes: 30
+    concurrency:
+      group: pr-evidence-guide-${{ github.repository }}-${{ needs.evidence.outputs.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      id-token: write
+    env:
+      PR_NUMBER: ${{ needs.evidence.outputs.number }}
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: ${{ needs.evidence.outputs.runner }}
+
+      # The base commit, for context. The pull request's code is read through
+      # the API and never checked out.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.evidence.outputs.base }}
+          persist-credentials: false
+
+      # The review-guide skill runs Python; a light runner does not promise it.
+      - id: python
+        run: |
+          if command -v python3 >/dev/null; then echo "missing=false"; else echo "missing=true"; fi >> "$GITHUB_OUTPUT"
+      - if: steps.python.outputs.missing == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.x'
+
+      - id: agent
+        uses: dodi-smart/.github/actions/run-agent@v1
+        env:
+          PROMPT: |
+            Use the review-guide skill for pull request #${{ needs.evidence.outputs.number }} in ${{ github.repository }},
+            at head ${{ needs.evidence.outputs.head }}, with --repo ${{ github.repository }}, --out ${{ runner.temp }}/agent-out,
+            --level ${{ needs.evidence.outputs.level }} and --reasons set to: ${{ needs.evidence.outputs.reasons }}.
+
+            It writes three files, and they stay where it writes them: ${{ runner.temp }}/agent-out/review-guide.html,
+            ${{ runner.temp }}/agent-out/review-guide.md and ${{ runner.temp }}/agent-out/review-guide.json.
+            The HTML is one self-contained page: every image a data: URI, no request to anything outside it, under 15 MB.
+            The Markdown is the same guide for a comment, under 40,000 characters.
+
+            The checkout is the base branch, for context only. Read the change with gh: gh pr view, gh pr diff and the
+            linked issue. Do not run anything from the pull request. Do not comment on it, label it or push; a later step
+            publishes the files.
+        with:
+          oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          stage:   guide
+          signals: ${{ needs.evidence.outputs.elevated == 'true' && 'elevated' || '' }}
+          model-pin: ${{ vars.AGENT_MODEL_PIN }}
+          org-plugins:             ${{ vars.AGENT_PLUGINS }}
+          org-plugin-marketplaces: ${{ vars.AGENT_PLUGIN_MARKETPLACES }}
+          agent-env:               ${{ vars.AGENT_ENV }}
+          agent-env-secret:        ${{ secrets.AGENT_ENV_SECRET }}
+          agent-hooks:             ${{ vars.AGENT_HOOKS }}
+          prompt: ${{ env.PROMPT }}
+          allowed-bots: ${{ endsWith(github.actor, '[bot]') && github.actor || '' }}
+          report-file:     ${{ runner.temp }}/agent-out/review-guide.json
+          report-valid:    'type == "object"'
+          report-fallback: '{}'
+
+      - id: app
+        if: always() && steps.agent.outcome != 'cancelled'
+        uses: dodi-smart/.github/actions/app-token@v1
+        with:
+          client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permissions: issues:write pull-requests:write
+
+      # The HTML guide is an artifact from L2 up. At L1 the Markdown in the
+      # index comment is the whole guide. A guide that was not written is
+      # reported by the step, not skipped here.
+      - id: publish
+        if: >-
+          steps.app.outputs.token != ''
+          && contains(fromJSON('["L2","L3"]'), needs.evidence.outputs.level)
+        uses: dodi-smart/.github/actions/pr-artifact@v1
+        with:
+          name:   review-guide
+          file:   ${{ runner.temp }}/agent-out/review-guide.html
+          type:   embedded_html
+          commit: ${{ needs.evidence.outputs.head }}
+          number: ${{ env.PR_NUMBER }}
+          token:  ${{ steps.app.outputs.token }}
+
+      - id: size
+        if: steps.app.outputs.token != ''
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command: size
+          number:  ${{ env.PR_NUMBER }}
+
+      # The index comment as it is now: the evidence job may have written it
+      # again while the model ran, and only the guide is this job's to change.
+      - id: index-now
+        if: steps.app.outputs.token != ''
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       pr-evidence
+          author:    ${{ steps.app.outputs.app-slug }}
+          read:      'true'
+          number:    ${{ env.PR_NUMBER }}
+          body-file: ${{ runner.temp }}/index-now.md
+
+      - id: stored
+        if: steps.app.outputs.token != ''
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:    state
+          index-path: ${{ runner.temp }}/index-now.md
+
+      # A guide that was not written is not recorded; the tree it was asked
+      # for stays, so the next trigger, not every event, asks again.
+      - id: state
+        if: steps.stored.outcome == 'success'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:       guide-state
+          state:         ${{ steps.stored.outputs.state }}
+          head-sha:      ${{ needs.evidence.outputs.head }}
+          head-tree:     ${{ needs.evidence.outputs.tree }}
+          level:         ${{ needs.evidence.outputs.level }}
+          size:          ${{ steps.size.outputs.size }}
+          guide-url:     ${{ steps.publish.outputs.url }}
+          guide-md-path: ${{ runner.temp }}/agent-out/review-guide.md
+
+      - if: steps.state.outcome == 'success'
+        env:
+          MD: ${{ runner.temp }}/agent-out/review-guide.md
+        run: |
+          # shellcheck disable=SC2016 # the backticks are Markdown
+          [ -s "$MD" ] || printf '_The review guide could not be written this time. Apply `agent:evidence` to try again._\n' > "$MD"
+
+      - id: splice
+        if: steps.state.outcome == 'success'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:       splice
+          state:         ${{ steps.state.outputs.state }}
+          level:         ${{ needs.evidence.outputs.level }}
+          index-path:    ${{ runner.temp }}/index-now.md
+          guide-md-path: ${{ runner.temp }}/agent-out/review-guide.md
+
+      - if: steps.splice.outcome == 'success'
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       pr-evidence
+          author:    ${{ steps.app.outputs.app-slug }}
+          id:        ${{ steps.index-now.outputs.id }}
+          body-file: ${{ steps.splice.outputs.path }}
+          number:    ${{ env.PR_NUMBER }}
+          token:     ${{ steps.app.outputs.token }}
+
+      # `agent:evidence` is a request, never a record.
+      - if: always() && github.event.action == 'labeled'
+        uses: dodi-smart/.github/actions/clear-request-label@v1
+        with:
+          number: ${{ env.PR_NUMBER }}
+          label:  agent:evidence
+          token:  ${{ steps.app.outputs.token || github.token }}

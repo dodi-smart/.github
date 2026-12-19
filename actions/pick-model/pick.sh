@@ -89,8 +89,14 @@ case "$STAGE" in
     elif has patch || has lockfile; then pick "$HAIKU" 30 "green patch or lockfile update"
     else pick "$SONNET" 40 "green minor update"; fi ;;
   fleet-sync) pick "$SONNET" 40 "edits that ship to every repo" ;;
+  guide)
+    if has elevated; then pick "$OPUS" 40 "an L3 change, its review order and risks"
+    else pick "$SONNET" 40 "a review guide, prose over a read diff"; fi ;;
+  quiz)
+    if has elevated; then pick "$OPUS" 30 "an L3 change, questions that need judgement"
+    else pick "$SONNET" 30 "review questions from a read diff"; fi ;;
   *)
-    echo "::error title=Unknown agent stage::stage '${STAGE}' is not one of triage implement fix-ci fix-review review deps-verify fleet-sync assist."
+    echo "::error title=Unknown agent stage::stage '${STAGE}' is not one of triage implement fix-ci fix-review review deps-verify fleet-sync guide quiz assist."
     exit 1 ;;
 esac
 

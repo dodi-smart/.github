@@ -14,7 +14,9 @@
 #   nothing matches, every Bash call is denied, and the job reports SUCCESS.
 #
 #   `display_report` defaults to false, so a run that did nothing looks exactly
-#   like a run that worked. Forced on below.
+#   like a run that worked. On below, unless `display-report` is "false" for a
+#   transcript that holds a secret (the quiz's answers); the Agent run notice
+#   still says whether that run worked.
 #
 #   A non-empty `prompt` selects AGENT mode, which creates no comment at all.
 #   `use_sticky_comment` is read only in tag mode, so pairing the two posts
@@ -71,7 +73,7 @@ inputs:
     description: >-
       What the agent is doing, for the model policy in actions/pick-model:
       triage | implement | fix-ci | fix-review | review | deps-verify |
-      fleet-sync | assist. The policy picks the model and the turn cap from it
+      fleet-sync | guide | quiz | assist. The policy picks the model and the turn cap from it
       and the facts below, so a caller never names a model id. Empty only for
       a caller written before stages, which then runs on its own `model`.
     default: ''
@@ -221,6 +223,13 @@ inputs:
   github-token:
     description: 'Reads the running workflow file at two refs, for the mismatch check below. Needs contents: read.'
     default: ${{ github.token }}
+  display-report:
+    description: >-
+      Write the agent's transcript to the job summary. Leave it on: a run that
+      did nothing must look different from one that worked. "false" only for a
+      run whose transcript holds a secret anyone who can read the repository
+      must not see, such as the review quiz, whose model writes the answers.
+    default: 'true'
   fail-on-self-skip:
     description: >-
       Fail the step when claude-code-action skipped itself and reported
@@ -468,8 +477,8 @@ runs:
         # See the header. Only with a prompt: in pure tag mode the label is
         # the request itself, and any label would then start a run.
         label_trigger: ${{ inputs.prompt != '' && github.event_name == 'issues' && github.event.action == 'labeled' && github.event.label.name || 'claude' }}
-        # Never optional. See the header.
-        display_report: true
+        # On unless the transcript holds a secret. See the header and the input.
+        display_report: ${{ inputs.display-report != 'false' }}
         claude_args: >-
           --model ${{ steps.model.outputs.model }}
           --settings '{"disableAllHooks":true}'

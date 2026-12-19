@@ -1,0 +1,555 @@
+# Reusable: the review quiz, a few multiple-choice questions a reviewer answers
+# in the `pr-quiz` sticky comment before an L2 or L3 pull request merges.
+#
+# The questions ask about what matters if the change is wrong: consequential
+# decisions, how components are wired, schema and data flow, and failure
+# behaviour. Never UI detail or naming. L2 gets 3, L3 5, and L3 at Risk
+# Critical 7.
+#
+# The answer key never appears in the pull request, the run log or the job
+# summary. For each question the comment carries a nonce and
+# HMAC-SHA256(PR_QUIZ_KEY, "<owner/repo#n>|<qid>|<letter>|<nonce>"); the model
+# names a right answer and three wrong ones, the script shuffles them, and the
+# model's transcript is kept out of the job summary. The comment's state is
+# signed with the same key, so a hand edit to it is detected and undone.
+#
+# Three jobs:
+#   plan      scripts, on a pull request event: whether this event asks for
+#             questions. A push or an edit never does; when the change since
+#             the questions is substantive (more than ~30 lines outside tests
+#             and docs) or the level rose, it marks the quiz outdated for that
+#             head and leaves it there, so a run of pushes costs no model.
+#   generate  a model, on ready for review, an opened ready pull request, a
+#             review request or the `agent:quiz` label (pr-evidence applies it
+#             when pr-ready posts a new smoke report): writes the questions; a
+#             script renders them as task lists, one group of four per
+#             question, and the App writes the comment, mentioning the review
+#             team. It runs on the runner plan picked, and not at all when the
+#             comment changed since plan read it: another run already wrote
+#             questions.
+#   grade     scripts, on a person's edit of the comment, from the default
+#             branch and with no checkout at all. A reviewer ticks one option
+#             per question, then Submit; ticking options grades nothing. The
+#             comment's edit history says who ticked Submit and what the
+#             answers were in that edit, so a run GitHub dropped loses
+#             nothing. A submit by the author, a bot, or anyone outside the
+#             `review_team` property's team is unticked with a note. Each
+#             submit is one attempt, frozen as text with pass or fail, never
+#             which answer was wrong, and a Try again box while one remains.
+#             Two attempts, then one regeneration, then a "walkthrough done"
+#             box for a reviewer.
+#
+# The quiz is advisory unless pr-evidence's `quiz-required` is true, where it
+# holds `evidence / gate` at L2 and up.
+#
+# Caller (the same file as pr-evidence; see there):
+#   on:
+#     pull_request_target: { types: [opened, reopened, ready_for_review, review_requested, synchronize, edited, labeled] }
+#     issue_comment: { types: [edited] }
+#   jobs:
+#     quiz:
+#       uses: dodi-smart/.github/.github/workflows/pr-quiz.yml@v1
+#       secrets: inherit
+name: PR Quiz
+
+on:
+  workflow_call:
+    inputs:
+      sensitive-paths: { type: string, default: '' }
+      small-lines:    { type: string, default: '150' }
+      large-lines:    { type: string, default: '800' }
+      # The generate job's runner, through actions/pick-runner.
+      runner-weight: { type: string, default: 'light' }   # light | heavy | agent | apple | hosted
+      runner-labels: { type: string, default: '' }        # explicit selector; wins over runner-weight
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: { required: false }
+      GH_APP_CLIENT_ID:        { required: false }
+      GH_APP_PRIVATE_KEY:      { required: false }
+      PR_QUIZ_KEY:             { required: false }
+      AGENT_ENV_SECRET:        { required: false }
+    outputs:
+      status:
+        description: 'The quiz status after this run: absent, open, failed, passed, regenerating, walkthrough, walkthrough-done'
+        value: ${{ jobs.grade.outputs.status || jobs.generate.outputs.status || jobs.plan.outputs.status }}
+
+# Every job grants its own.
+permissions: {}
+
+jobs:
+  plan:
+    if: >-
+      startsWith(github.event_name, 'pull_request')
+      && github.event.pull_request.state == 'open'
+      && contains(fromJSON('["opened","reopened","ready_for_review","review_requested","synchronize","edited","labeled"]'), github.event.action)
+      && (github.event.action != 'labeled' || github.event.label.name == 'agent:quiz')
+      && (github.event.action != 'edited' || (github.event.sender.type != 'Bot' && (github.event.changes.body || github.event.changes.title)))
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    concurrency:
+      group: pr-quiz-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    env:
+      HAS_KEY:   ${{ secrets.PR_QUIZ_KEY != '' }}
+      HAS_AGENT: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+    outputs:
+      action:   ${{ steps.go.outputs.action }}
+      status:   ${{ steps.read.outputs.status }}
+      level:    ${{ steps.level.outputs.level }}
+      elevated: ${{ steps.level.outputs.elevated }}
+      count:    ${{ steps.plan.outputs.count }}
+      team:     ${{ steps.team.outputs.team }}
+      state:    ${{ steps.read.outputs.state }}
+      id:       ${{ steps.existing.outputs.id }}
+      seen:     ${{ steps.seen.outputs.digest }}
+      tree:     ${{ steps.tree.outputs.tree }}
+      runner:   ${{ steps.pick.outputs.runner }}
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+
+      - id: gate
+        uses: dodi-smart/.github/actions/agent-gate@v1
+        with:
+          labels:        ${{ toJson(github.event.pull_request.labels.*.name) }}
+          event-name:    ${{ github.event_name }}
+          event-action:  ${{ github.event.action }}
+          label:         ${{ github.event.label.name }}
+          request-label: 'agent:quiz'
+          author:        ${{ github.event.pull_request.user.login }}
+          draft:         ${{ github.event.pull_request.draft }}
+          events:        'pull_request_target pull_request'
+          bots:          'allow'
+          skip-draft:    'false'
+
+      - if: steps.gate.outputs.proceed == 'true' && env.HAS_KEY != 'true'
+        run: echo "::warning title=pr-quiz::PR_QUIZ_KEY is not set, so there is no quiz. The answer key is an HMAC under that secret and has nowhere else to live."
+
+      # The comment first: a push or an edit can only outdate questions that
+      # are there, so without them it costs no level and no tree.
+      - id: existing
+        if: steps.gate.outputs.proceed == 'true' && env.HAS_KEY == 'true'
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       pr-quiz
+          read:      'true'
+          number:    ${{ github.event.pull_request.number }}
+          body-file: ${{ runner.temp }}/quiz-now.md
+
+      # The comment as plan saw it, so generate can tell another run wrote
+      # questions since.
+      - id: seen
+        if: steps.existing.outcome == 'success'
+        env:
+          BODY: ${{ runner.temp }}/quiz-now.md
+        run: echo "digest=$( { cat "$BODY" 2>/dev/null || true; } | tr -d '\r' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      # The App reads the quiz's record and writes the comment back. Minted
+      # only when there is a quiz, or a request label to clear.
+      - id: app
+        if: steps.existing.outputs.id != '' || (steps.existing.outcome == 'success' && github.event.action == 'labeled')
+        uses: dodi-smart/.github/actions/app-token@v1
+        with:
+          client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permissions: issues:write pull-requests:write statuses:write
+
+      # A signed body counts only when it is the one the App last recorded:
+      # an older one pasted back from the edit history reads as invalid.
+      - id: read
+        if: steps.existing.outcome == 'success'
+        uses: dodi-smart/.github/actions/pr-quiz@v1
+        with:
+          command:   read
+          key:       ${{ secrets.PR_QUIZ_KEY }}
+          body-path: ${{ runner.temp }}/quiz-now.md
+          app-login: ${{ steps.app.outputs.login }}
+          token:     ${{ steps.app.outputs.token }}
+
+      - id: level
+        if: >-
+          steps.read.outcome == 'success'
+          && (!contains(fromJSON('["synchronize","edited"]'), github.event.action)
+            || contains(fromJSON('["open","failed","passed","walkthrough","walkthrough-done"]'), steps.read.outputs.status))
+        uses: dodi-smart/.github/actions/pr-level@v1
+        with:
+          sensitive-paths: ${{ inputs.sensitive-paths }}
+          small-lines:     ${{ inputs.small-lines }}
+          large-lines:     ${{ inputs.large-lines }}
+
+      - id: tree
+        if: steps.level.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO:     ${{ github.repository }}
+          SHA:      ${{ github.event.pull_request.head.sha }}
+        run: echo "tree=$(gh api "/repos/$REPO/git/commits/$SHA" --jq .tree.sha)" >> "$GITHUB_OUTPUT"
+
+      # Only a push or an edit with questions already there asks whether they
+      # went stale; the compare is one call.
+      - id: substantive
+        if: >-
+          steps.level.outcome == 'success'
+          && contains(fromJSON('["synchronize","edited"]'), github.event.action)
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:   substantive
+          from:      ${{ fromJSON(steps.read.outputs.state).head }}
+          to:        ${{ github.event.pull_request.head.sha }}
+          from-tree: ${{ fromJSON(steps.read.outputs.state).tree }}
+          to-tree:   ${{ steps.tree.outputs.tree }}
+          from-size: ${{ fromJSON(steps.read.outputs.state).size }}
+
+      - id: plan
+        if: steps.level.outcome == 'success'
+        uses: dodi-smart/.github/actions/pr-quiz@v1
+        with:
+          command:      plan
+          event-action: ${{ github.event.action }}
+          label:        ${{ github.event.label.name }}
+          draft:        ${{ github.event.pull_request.draft }}
+          level:        ${{ steps.level.outputs.level }}
+          risk:         ${{ steps.level.outputs.risk }}
+          state:        ${{ steps.read.outputs.state }}
+          substantive:  ${{ steps.substantive.outputs.substantive }}
+
+      - id: go
+        if: steps.plan.outcome == 'success'
+        env:
+          ACTION: ${{ steps.plan.outputs.action }}
+        run: |
+          action="$ACTION"
+          if [ "$action" = generate ] && [ "$HAS_AGENT" != true ]; then
+            echo "::warning title=No quiz written::CLAUDE_CODE_OAUTH_TOKEN is not set."; action=none
+          fi
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+
+      # Only a new quiz names the team it is for, and picks a runner.
+      - id: team
+        if: steps.go.outputs.action == 'generate'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command:    team
+          properties: ${{ toJson(github.event.repository.custom_properties) }}
+
+      - id: pick
+        if: steps.go.outputs.action == 'generate'
+        uses: dodi-smart/.github/actions/pick-runner@v1
+        with:
+          weight: ${{ inputs.runner-weight }}
+          labels: ${{ inputs.runner-labels }}
+
+      # Stale: the comment says it is outdated for this head and waits for an
+      # event that asks for new questions. Nothing is requested here.
+      - id: stale
+        if: steps.go.outputs.action == 'stale'
+        uses: dodi-smart/.github/actions/pr-quiz@v1
+        with:
+          command:   stale
+          key:       ${{ secrets.PR_QUIZ_KEY }}
+          state:     ${{ steps.read.outputs.state }}
+          reason:    ${{ steps.plan.outputs.reason }}
+          head-sha:  ${{ github.event.pull_request.head.sha }}
+          body-path: ${{ runner.temp }}/quiz-now.md
+
+      - id: write-stale
+        if: steps.stale.outcome == 'success' && steps.app.outputs.token != ''
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       pr-quiz
+          author:    ${{ steps.app.outputs.app-slug }}
+          id:        ${{ steps.existing.outputs.id }}
+          body-file: ${{ steps.stale.outputs.body-path }}
+          number:    ${{ github.event.pull_request.number }}
+          token:     ${{ steps.app.outputs.token }}
+
+      - if: steps.write-stale.outcome == 'success'
+        uses: dodi-smart/.github/actions/pr-quiz@v1
+        with:
+          command: post-record
+          head-sha: ${{ steps.stale.outputs.head }}
+          digest:  ${{ steps.stale.outputs.digest }}
+          token:   ${{ steps.app.outputs.token }}
+
+      # A request this run did not act on is cleared, so asking again works.
+      - if: github.event.action == 'labeled' && steps.go.outputs.action != 'generate'
+        uses: dodi-smart/.github/actions/clear-request-label@v1
+        with:
+          number: ${{ github.event.pull_request.number }}
+          label:  agent:quiz
+          token:  ${{ steps.app.outputs.token || github.token }}
+
+  generate:
+    needs: [plan]
+    if: needs.plan.outputs.action == 'generate'
+    runs-on: ${{ fromJson(needs.plan.outputs.runner) }}
+    timeout-minutes: 25
+    concurrency:
+      group: pr-quiz-generate-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      id-token: write
+    outputs:
+      status: ${{ steps.render.outputs.status }}
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: ${{ needs.plan.outputs.runner }}
+
+      # Generations queue behind each other, and a ready for review and the
+      # review request it causes can both ask. The comment changed since plan
+      # read it means another run wrote questions: this one stands down.
+      - id: current
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       pr-quiz
+          read:      'true'
+          number:    ${{ github.event.pull_request.number }}
+          body-file: ${{ runner.temp }}/quiz-gen.md
+      - id: fresh
+        env:
+          BODY:   ${{ runner.temp }}/quiz-gen.md
+          SEEN:   ${{ needs.plan.outputs.seen }}
+          ACTION: ${{ github.event.action }}
+        run: |
+          now=$( { cat "$BODY" 2>/dev/null || true; } | tr -d '\r' | sha256sum | cut -c1-16)
+          # The request label is asked for in so many words, so it always runs.
+          if [ "$now" = "$SEEN" ] || [ "$ACTION" = labeled ]; then echo "go=true" >> "$GITHUB_OUTPUT"
+          else echo "the quiz comment changed since this run planned: another run wrote questions"; fi
+
+      # The base branch, for context. The pull request's code is read through
+      # the API and never checked out.
+      - if: steps.fresh.outputs.go == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      # The transcript stays out of the job summary (`display-report`), because
+      # the model writes the right answers. The file it writes is read once by
+      # the render step and deleted.
+      - id: agent
+        if: steps.fresh.outputs.go == 'true'
+        uses: dodi-smart/.github/actions/run-agent@v1
+        env:
+          PROMPT: |
+            Write a review quiz for pull request #${{ github.event.pull_request.number }} in ${{ github.repository }}.
+            It checks that a reviewer understood the change, so it asks about what matters if the change is wrong.
+
+            Read the change with gh only: gh pr view, gh pr diff, the linked issue, and the review guide in the
+            pr-evidence comment when there is one. The checkout is the base branch, for context. The pull request's
+            code is not checked out, and nothing from it is to be run.
+
+            Write exactly ${{ needs.plan.outputs.count }} questions. Each asks about one of these:
+            a consequential decision in the change and what it trades away;
+            how its components are wired together, who calls what and in which order;
+            schema and data flow, what is stored where and what reads it;
+            failure behaviour, what happens when a call fails, times out or runs twice.
+            Never ask about UI details, naming, formatting, or anything answered by searching the diff for a word.
+
+            Each question has one right answer and three wrong ones that a reviewer who only skimmed would find
+            plausible, alike in length and form. Questions under 300 characters, options under 150. No question
+            gives away another's answer.
+
+            Write ${{ runner.temp }}/agent-out/quiz.json as exactly:
+              {"questions": [{"q": "...", "correct": "...", "wrong": ["...", "...", "..."]}]}
+            Write it with one Write call and put the questions and answers nowhere else: not in a message, a
+            comment, a file outside that path or any other tool call. Do not comment on the pull request. Your
+            final message is the single word done.
+        with:
+          oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          stage:   quiz
+          signals: ${{ needs.plan.outputs.elevated == 'true' && 'elevated' || '' }}
+          model-pin: ${{ vars.AGENT_MODEL_PIN }}
+          org-plugins:             ${{ vars.AGENT_PLUGINS }}
+          org-plugin-marketplaces: ${{ vars.AGENT_PLUGIN_MARKETPLACES }}
+          agent-env:               ${{ vars.AGENT_ENV }}
+          agent-env-secret:        ${{ secrets.AGENT_ENV_SECRET }}
+          agent-hooks:             ${{ vars.AGENT_HOOKS }}
+          prompt: ${{ env.PROMPT }}
+          display-report: 'false'
+          allowed-bots: ${{ endsWith(github.actor, '[bot]') && github.actor || '' }}
+          report-file:     ${{ runner.temp }}/agent-out/quiz.json
+          report-valid:    '(.questions | type) == "array"'
+          report-fallback: '{"questions": []}'
+
+      - id: size
+        if: steps.fresh.outputs.go == 'true'
+        uses: dodi-smart/.github/actions/pr-evidence@v1
+        with:
+          command: size
+
+      - id: render
+        if: steps.fresh.outputs.go == 'true'
+        uses: dodi-smart/.github/actions/pr-quiz@v1
+        with:
+          command:        render
+          key:            ${{ secrets.PR_QUIZ_KEY }}
+          questions-path: ${{ runner.temp }}/agent-out/quiz.json
+          level:          ${{ needs.plan.outputs.level }}
+          count:          ${{ needs.plan.outputs.count }}
+          head-sha:       ${{ github.event.pull_request.head.sha }}
+          head-tree:      ${{ needs.plan.outputs.tree }}
+          size:           ${{ steps.size.outputs.size }}
+          team:           ${{ needs.plan.outputs.team }}
+          state:          ${{ needs.plan.outputs.state }}
+
+      # The answers are in clear in that file and in the transcript: both go
+      # before anything else runs.
+      - if: always()
+        env:
+          RAN: ${{ steps.agent.outputs.execution-file }}
+        run: rm -f "$RUNNER_TEMP/agent-out/quiz.json" ${RAN:+"$RAN"}
+
+      - if: steps.render.outcome == 'success' && steps.render.outputs.ok != 'true'
+        env:
+          WHY: ${{ steps.render.outputs.why || steps.agent.outputs.why }}
+        run: echo "::warning title=No quiz written::$WHY. Apply agent:quiz to try again."
+
+      - id: app
+        if: always() && steps.agent.outcome != 'cancelled'
+        uses: dodi-smart/.github/actions/app-token@v1
+        with:
+          client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permissions: issues:write pull-requests:write statuses:write
+
+      - id: write
+        if: steps.app.outputs.token != '' && steps.render.outputs.ok == 'true'
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       pr-quiz
+          author:    ${{ steps.app.outputs.app-slug }}
+          id:        ${{ needs.plan.outputs.id }}
+          body-file: ${{ steps.render.outputs.body-path }}
+          number:    ${{ github.event.pull_request.number }}
+          token:     ${{ steps.app.outputs.token }}
+
+      - if: steps.write.outcome == 'success'
+        uses: dodi-smart/.github/actions/pr-quiz@v1
+        with:
+          command: post-record
+          head-sha: ${{ steps.render.outputs.head }}
+          digest:  ${{ steps.render.outputs.digest }}
+          token:   ${{ steps.app.outputs.token }}
+
+      - if: always() && github.event.action == 'labeled'
+        uses: dodi-smart/.github/actions/clear-request-label@v1
+        with:
+          number: ${{ github.event.pull_request.number }}
+          label:  agent:quiz
+          token:  ${{ steps.app.outputs.token || github.token }}
+
+  # An edit of the quiz comment by a person. Runs from the default branch's
+  # copy of this workflow and checks out nothing: the comment's edit history,
+  # the payload and one membership read are all it needs. A bot's edit, the
+  # App's own write included, never gets here, which is also what keeps it
+  # from answering itself; a submit another bot ticks is undone by the next
+  # person's run. An edit counts only while Submit, Try again or Walkthrough
+  # is ticked: an option tick grades nothing until a submit, and the run for
+  # the submit reads the whole history.
+  grade:
+    if: >-
+      github.event_name == 'issue_comment' && github.event.action == 'edited'
+      && github.event.issue.pull_request && github.event.issue.state == 'open'
+      && github.event.sender.type != 'Bot'
+      && github.event.comment.user.type == 'Bot'
+      && contains(github.event.comment.body, '<!-- dodi-sticky: pr-quiz -->')
+      && (contains(github.event.comment.body, '[x] Submit answers') || contains(github.event.comment.body, '[x] Try again')
+        || contains(github.event.comment.body, '[x] Walkthrough done'))
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    # One grading at a time, in order: two at once would each render from a
+    # history the other is about to extend. GitHub keeps one pending run and
+    # drops the one before it, which costs nothing: a run grades the history,
+    # not the event that started it. Its own group, so a generation never
+    # holds it.
+    concurrency:
+      group: pr-quiz-grade-${{ github.repository }}-${{ github.event.issue.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      HAS_KEY: ${{ secrets.PR_QUIZ_KEY != '' }}
+    outputs:
+      status: ${{ steps.grade.outputs.status }}
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+
+      - id: gate
+        uses: dodi-smart/.github/actions/agent-gate@v1
+        with:
+          labels:       ${{ toJson(github.event.issue.labels.*.name) }}
+          event-name:   ${{ github.event_name }}
+          event-action: ${{ github.event.action }}
+          author:       ${{ github.event.issue.user.login }}
+          events:       'issue_comment'
+          bots:         'allow'
+
+      # The App reads the edit history (with the head tree: contents: read) and
+      # the team, and writes the comment back. Members: read only when the
+      # `review_team` property names a team, or the payload carries no
+      # properties; an App not granted it yet still gets a token.
+      - id: app
+        if: steps.gate.outputs.proceed == 'true' && env.HAS_KEY == 'true'
+        uses: dodi-smart/.github/actions/app-token@v1
+        with:
+          client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permissions: ${{ format('contents:read issues:write pull-requests:write statuses:write{0}', (github.event.repository.custom_properties.review_team || !github.event.repository.custom_properties) && ' members:read' || '') }}
+
+      - id: grade
+        if: steps.app.outputs.token != ''
+        uses: dodi-smart/.github/actions/pr-quiz@v1
+        with:
+          command:         grade
+          key:             ${{ secrets.PR_QUIZ_KEY }}
+          author:          ${{ github.event.issue.user.login }}
+          properties:      ${{ toJson(github.event.repository.custom_properties) }}
+          comment-id:      ${{ github.event.comment.id }}
+          comment-node-id: ${{ github.event.comment.node_id }}
+          app-login:       ${{ steps.app.outputs.login }}
+          members:         ${{ steps.app.outputs.members }}
+          token:           ${{ steps.app.outputs.token }}
+
+      # Through sticky-comment, which puts the key's marker back on: the
+      # rendered body has none, and every reader finds the quiz by it.
+      - id: write
+        if: steps.grade.outputs.changed == 'true'
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       pr-quiz
+          author:    ${{ steps.app.outputs.app-slug }}
+          id:        ${{ github.event.comment.id }}
+          body-file: ${{ steps.grade.outputs.body-path }}
+          number:    ${{ github.event.issue.number }}
+          token:     ${{ steps.app.outputs.token }}
+
+      # After the body, never before: a record names a body that is there.
+      - if: steps.write.outcome == 'success'
+        uses: dodi-smart/.github/actions/pr-quiz@v1
+        with:
+          command: post-record
+          head-sha: ${{ steps.grade.outputs.head }}
+          digest:  ${{ steps.grade.outputs.digest }}
+          token:   ${{ steps.app.outputs.token }}
+
+      # Both attempts failed: the one regeneration, through the request label,
+      # since claude-code-action does not act on an edited comment.
+      - if: steps.grade.outputs.regenerate == 'true' && steps.write.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO:     ${{ github.repository }}
+          PR:       ${{ github.event.issue.number }}
+        run: |
+          gh api "/repos/$REPO/issues/$PR/labels" -f "labels[]=agent:quiz" --silent \
+            || echo "::warning title=New questions not requested::the agent:quiz label could not be applied."

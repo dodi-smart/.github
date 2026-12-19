@@ -1,0 +1,66 @@
+# Wake a product's on-demand staging through the control plane over OIDC, or
+# guard a deploy against a staging that sleeps. Thin wrapper; the rules are in
+# staging-wake.sh. The calling job needs `permissions: id-token: write`.
+name: Staging wake
+description: Wake a product's on-demand staging over OIDC, or record a deploy while it sleeps.
+
+inputs:
+  product:
+    description: 'The product id the control plane knows the staging by.'
+    required: true
+  hub-url:
+    description: >-
+      Base URL of the control plane. Never written into a shared file: pass the
+      organisation variable that holds it.
+    required: true
+  audience:
+    description: >-
+      The OIDC audience the control plane accepts. Pass the organisation
+      variable that holds it.
+    required: true
+  mode:
+    description: >-
+      `wake` holds staging awake for `hours` and fails on a refusal. `guard`
+      wakes nothing: it asks the phase, records this commit with the control
+      plane when staging sleeps, and sets `deploy`. Any error from the control
+      plane only warns and sets `deploy=true`, so an outage there never blocks
+      a deploy. What supabase-deploy.yml's `staging-product` runs.
+    default: 'wake'
+  hours:
+    description: 'wake: how long to hold staging awake, at most 12.'
+    default: '2'
+  wait:
+    description: >-
+      wake: `true` polls until staging is awake, billing the runner for the
+      wait (usually 3 to 10 minutes). `false` asks and returns at once.
+    default: 'false'
+  max-wait-minutes:
+    description: 'wake with `wait`: fail after this many minutes.'
+    default: '12'
+
+outputs:
+  phase:
+    description: 'asleep, waking, awake, sleeping, failed or unknown; empty when the control plane did not answer (guard)'
+    value: ${{ steps.staging.outputs.phase }}
+  until:
+    description: 'When the hold ends (ISO 8601); empty when nobody holds it'
+    value: ${{ steps.staging.outputs.until }}
+  deploy:
+    description: 'guard only: `false` when the deploy was recorded for later, `true` to deploy now'
+    value: ${{ steps.staging.outputs.deploy }}
+
+runs:
+  using: composite
+  steps:
+    - id: staging
+      shell: bash
+      env:
+        PRODUCT:          ${{ inputs.product }}
+        HUB_URL:          ${{ inputs.hub-url }}
+        AUDIENCE:         ${{ inputs.audience }}
+        HOURS:            ${{ inputs.hours }}
+        WAIT:             ${{ inputs.wait }}
+        MAX_WAIT_MINUTES: ${{ inputs.max-wait-minutes }}
+        MODE:             ${{ inputs.mode }}
+        ACTION_PATH:      ${{ github.action_path }}
+      run: '"$ACTION_PATH/staging-wake.sh" "$MODE"'

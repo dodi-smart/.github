@@ -81,7 +81,8 @@ caller keeps working.
 | `release.yml` | push to a release branch | semantic-release, single or multi-module |
 | `release-completed.yml` | called as the last job of a release caller | Starts the organisation's release watcher for this repository once every deliver job has finished, so a release that delivered nothing is found in minutes. The watcher is the variable `RELEASE_WATCH_REPO`, told by a `release-completed` repository_dispatch with an org App token for that repository alone; unset, nothing is sent. A failed send only warns |
 | `release-canary.yml` | dispatched by this repo's `Publish release` | Runs `pr-checks.yml` end to end against a release's pinned commit and posts the `release-canary` commit status that `Promote` reads. Not for callers |
-| `supabase-deploy.yml` | called after `release.yml` | Pushes a Supabase project's schema and functions for the tag a release just cut |
+| `supabase-deploy.yml` | called after `release.yml` | Pushes a Supabase project's schema and functions for the tag a release just cut. With `staging-product`, a staging that sleeps gets the deploy when it wakes |
+| `staging-on-label.yml` | `agent:staging` on a pull request | Wakes the product's staging for a review, says on the pull request until when it is held, and clears the label. See [Wake staging for a review](#wake-staging-for-a-review) |
 | `android-deploy.yml` | called after `release.yml` | Builds the signed release APK for the tag a release just cut, attaches it to the GitHub Release and, if asked, distributes it through Firebase App Distribution. Signing material comes from 1Password |
 | `react-doctor.yml` | pull request, React repos | **Deprecated, removed at v2:** use `pr-checks.yml`'s `react-doctor` input. Static analysis of React/TS source. Advisory by default, on a pinned React Doctor version that Renovate bumps here (`version` overrides it). `pr-checks.yml` can run it as a job instead (`react-doctor: true`) |
 | `zavet-check.yml` | pull request | Knowledge-layer checks, for repos that have one. Report-only on dependency and automation bot PRs. `pr-checks.yml` can run it as a job instead (`zavet: true`) |
@@ -274,6 +275,7 @@ renames `[inbucket]` to `[local_smtp]` in its Supabase config and checks
 | `health-sha-route` | `""` | Route on `health-url` whose body carries the deployed commit's sha. The other proof, for a host that posts no Deployments |
 | `health-wait-timeout-minutes` | `10` | How long the whole wait may take before the job fails |
 | `timeout-minutes` | `15` | Job timeout. Raise it to cover `health-wait-timeout-minutes` plus the deploy itself |
+| `staging-product` | `""` | The product id of a staging that sleeps. Set, a guard job records a deploy for wake instead of running it while the staging sleeps. See [A staging that sleeps](#a-staging-that-sleeps) |
 
 #### Secrets
 
@@ -315,6 +317,83 @@ Set one, and the check waits for this commit first:
 - The routes are then probed at `health-url`.
 
 The log shows the deployment id and commit before the routes are probed.
+
+#### A staging that sleeps
+
+A staging project on a free plan may be paused between reviews by an
+organisation control plane. A push to the staging branch while it sleeps would
+fail the deploy, so a caller of such a staging sets `staging-product`:
+
+```yaml
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch: # the control plane runs the deploy again on wake
+
+jobs:
+  deploy:
+    uses: dodi-smart/.github/.github/workflows/supabase-deploy.yml@v1
+    permissions:
+      contents: read
+      deployments: read
+      id-token: write # the guard proves who it is to the control plane
+    with:
+      ref: ${{ github.sha }}
+      cli-version: 3.2.0 # renovate: datasource=npm depName=supabase
+      environment: staging
+      staging-product: <product id>
+    secrets: inherit
+```
+
+A `staging` job then asks the control plane for the staging's phase first.
+Awake, the deploy runs. Asleep, it records this commit as the deploy to run on
+wake, and the deploy is skipped with a notice; when the staging wakes, the
+control plane starts this workflow again with `workflow_dispatch` on the same
+branch. The guard never blocks a deploy: a control plane that does not answer,
+or refuses to record, leaves a warning and the deploy runs as before.
+
+The organisation variables `STAGING_HUB_URL` and `STAGING_HUB_AUDIENCE` say
+where the control plane is and which OIDC audience it accepts, so no caller
+names the host.
+
+### Wake staging for a review
+
+`staging-on-label.yml` wakes a product's staging when a pull request gets the
+`agent:staging` request label and keeps one comment on the pull request saying
+until when it is held. Like every request label, `agent:no-touch` stops it and
+it clears itself on every path, so applying it again wakes staging again. It
+does not wait for the staging to come up.
+
+```yaml
+on:
+  pull_request:
+    types: [labeled]
+
+jobs:
+  staging:
+    uses: dodi-smart/.github/.github/workflows/staging-on-label.yml@v1
+    permissions:
+      id-token: write
+      pull-requests: write
+    with:
+      product: <product id>
+```
+
+A job that needs the staging up before it goes on calls the action itself:
+
+```yaml
+- uses: dodi-smart/.github/actions/staging-wake@v1
+  with:
+    product: <product id>
+    hub-url: ${{ vars.STAGING_HUB_URL }}
+    audience: ${{ vars.STAGING_HUB_AUDIENCE }}
+    hours: "2"
+    wait: "true"
+```
+
+Both prove who they are with the run's OIDC token, so the job needs
+`id-token: write` and the product stores no secret. The control plane decides
+which repositories and branches may wake which staging.
 
 ### Release, then deploy an Android build
 
@@ -432,6 +511,7 @@ Renovate marker, and a bump releases as `chore(deps)`.
 | `actions/pr-quiz` | The quiz's scripts: whether an event asks for questions, the comment rendered from the model's questions with a signed state and an HMAC per answer, a stale mark, and grading a submit from the comment's edit history (a wrong submitter's undone, two attempts, one regeneration, then a walkthrough box) |
 | `actions/pr-evidence` | pr-evidence's scripts: the review team and whether to ask it, the comments read once, smoke freshness by tree, the checklist's result, the required check, the gate, the substantive-change rule, the guide plan, the index comment, the guide's splice into it, and the merge record |
 | `actions/sticky-comment` | One keyed comment per pull request, rewritten in place on every later run |
+| `actions/staging-wake` | Wakes a product's on-demand staging through the control plane with the run's OIDC token, and with `wait` polls until it is up. With `mode: guard` it decides instead whether a deploy runs now (`deploy`) or is recorded for wake; a guard never fails the step. `staging-wake.sh` holds the rules |
 | `actions/deps-intent` | Decides from a dependency PR's diff whether `deps-verify.yml` has anything new to judge. Internal to that workflow |
 | `actions/backmerge` | Merges the release branch back into the integration branch after a release, as a merge commit: directly, or through a `chore/backmerge-<tag>` pull request when it carries a fix or conflicts. Outputs `result`, `pr` and `issue`. What `release.yml`'s last step calls; see `backmerge.sh` |
 | `actions/release-tooling` | Installs semantic-release and its default plugins from a pinned lockfile into a private prefix, cached on the lockfile hash, and puts `semantic-release` on `PATH` |

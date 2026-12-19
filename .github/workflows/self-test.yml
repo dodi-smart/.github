@@ -1931,6 +1931,7 @@ jobs:
           ELSEWHERE = {
               'issue-implement.yml': "clears in the gate's check step on every stop, and its gate if: never skips the labelled request",
               'issue-decompose.yml': 'clears in an always() step of its only job',
+              'staging-on-label.yml': 'clears in an always() step of its only job',
               'issue-triage.yml':    'not yet: a refused triage request keeps its label',
               'pr-iterate.yml':      'exempt: agent:iterate is loop state the App removes and re-adds; a refusal must not end the loop',
               'pr-evidence.yml':     'clears in the script job when it serves no guide, and in an always() step of the guide job; a refused request keeps its label',
@@ -2940,6 +2941,57 @@ jobs:
               sys.exit('::error::' + '; '.join(bad))
           print('supabase-checks plans its lanes through tested actions and keeps every feature off by default')
           SUPA
+
+      # On-demand staging. The guard in supabase-deploy must never block a
+      # deploy and must never ask for a permission itself (GitHub checks a
+      # reusable job's permissions even when it skips the job, so asking would
+      # break every caller without id-token: write). The label workflow books a
+      # runner only for its own label and never waits for staging. What the
+      # script does is actions/staging-wake/test.sh, against a fake curl.
+      - name: The staging guard never blocks a deploy, and the request label wakes without waiting and clears itself
+        run: |
+          set -euo pipefail
+          python3 - <<'STAGING'
+          import sys
+          from lib import load, uses, D
+          bad = []
+          WAKE = 'dodi-smart/.github/actions/staging-wake@'
+          dep = load('.github/workflows/supabase-deploy.yml')
+          inputs = dep[True]['workflow_call']['inputs']
+          if inputs.get('staging-product', {}).get('default') != '':
+              bad.append('supabase-deploy.yml: staging-product must default to empty, so a caller without it changes nothing')
+          jobs = dep['jobs']
+          guard, deploy = jobs.get('staging', {}), jobs.get('deploy', {})
+          if guard.get('if') != "inputs.staging-product != ''":
+              bad.append('supabase-deploy.yml: the staging job must run only with staging-product')
+          if 'permissions' in guard:
+              bad.append('supabase-deploy.yml: the staging job must not ask for permissions; the caller grants id-token: write')
+          steps = [st for st in guard.get('steps', []) if WAKE in uses(st)]
+          if len(steps) != 1 or (steps[0].get('with') or {}).get('mode') != 'guard':
+              bad.append('supabase-deploy.yml: the staging job must run staging-wake once, in guard mode')
+          if deploy.get('needs') != 'staging' or str(deploy.get('if')) != D + "!cancelled() && needs.staging.outputs.deploy != 'false' }}":
+              bad.append('supabase-deploy.yml: deploy must need staging and skip only when the guard said deploy=false')
+          lab = load('.github/workflows/staging-on-label.yml')['jobs']
+          if set(lab) != {'wake'}:
+              bad.append('staging-on-label.yml must have exactly one job, wake')
+          wake = lab.get('wake', {})
+          if wake.get('if') != "github.event.action == 'labeled' && github.event.label.name == 'agent:staging'":
+              bad.append('staging-on-label.yml: the job must run only when agent:staging is added')
+          names = [uses(st).split('@')[0].rsplit('/', 1)[-1] for st in wake.get('steps', [])]
+          if names[1:2] != ['agent-gate']:
+              bad.append('staging-on-label.yml: agent-gate must be the step after runner-report, so agent:no-touch stops it')
+          last = (wake.get('steps') or [{}])[-1]
+          if 'clear-request-label@' not in uses(last) or last.get('if') != 'always()' or (last.get('with') or {}).get('label') != 'agent:staging':
+              bad.append('staging-on-label.yml: the last step must clear agent:staging on every path')
+          if wake.get('permissions') != {'id-token': 'write', 'pull-requests': 'write'}:
+              bad.append('staging-on-label.yml: the job holds id-token: write and pull-requests: write, nothing else')
+          steps = [st for st in wake.get('steps', []) if WAKE in uses(st)]
+          if len(steps) != 1 or str((steps[0].get('with') or {}).get('wait')) != 'false':
+              bad.append('staging-on-label.yml: it must wake once and never wait, which would bill a runner for nothing')
+          if bad:
+              sys.exit('::error::' + '; '.join(bad))
+          print('the staging guard never blocks a deploy, and the request label wakes without waiting and clears itself')
+          STAGING
 
       # shellcheck, jactionlint, typos and the whitespace checks all run
       # from hk.pkl, the same definition the local git hooks use. mise.toml

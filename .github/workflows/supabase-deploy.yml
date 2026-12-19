@@ -121,6 +121,19 @@ on:
         type: number
         default: 15
 
+      # On-demand staging: the product id the staging control plane knows this
+      # project by. Set, a `staging` job asks the control plane first; while
+      # staging sleeps it records this commit there and the deploy job is
+      # skipped, green, and the control plane dispatches the caller's workflow
+      # on this branch once staging is awake. So the caller needs a
+      # `workflow_dispatch` trigger, and its job `permissions: id-token: write`.
+      # The organisation variables STAGING_HUB_URL and STAGING_HUB_AUDIENCE
+      # say where the control plane is. Any error from the control plane only
+      # warns, and the deploy runs as before. Empty (the default) changes nothing.
+      staging-product:
+        type: string
+        default: ""
+
     secrets:
       SUPABASE_ACCESS_TOKEN:
         required: true
@@ -141,7 +154,37 @@ on:
         required: false
 
 jobs:
+  # Only with `staging-product`: is the product's staging awake? Asleep, the
+  # commit is recorded for later and `deploy` says false. Never fails on the
+  # control plane's account, so an outage there never blocks a deploy. No
+  # `permissions:` here: a reusable workflow's job may not ask for more than the
+  # caller granted, and GitHub checks that even for a job it skips, which would
+  # break every caller that does not grant id-token: write.
+  staging:
+    if: inputs.staging-product != ''
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    outputs:
+      deploy: ${{ steps.guard.outputs.deploy }}
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+          token: ""
+
+      - id: guard
+        uses: dodi-smart/.github/actions/staging-wake@v1
+        with:
+          product: ${{ inputs.staging-product }}
+          hub-url: ${{ vars.STAGING_HUB_URL }}
+          audience: ${{ vars.STAGING_HUB_AUDIENCE }}
+          mode: guard
+
   deploy:
+    needs: staging
+    # Runs unless the guard recorded the deploy for later: also when there is no
+    # guard (skipped) and when the guard itself failed.
+    if: ${{ !cancelled() && needs.staging.outputs.deploy != 'false' }}
     # Hosted, and this is not the "public repo, self-hosted pool refuses it"
     # reason self-test.yml and publish-release.yml carry -- this job runs in
     # the CALLER's (private) repo, where self-hosted would be available. It is

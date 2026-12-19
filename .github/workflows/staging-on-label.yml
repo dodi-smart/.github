@@ -1,0 +1,106 @@
+# Reusable: wake a product's on-demand staging when a pull request gets the
+# `agent:staging` request label, so a reviewer finds it up, and say on the pull
+# request how long it is held. Like every request label, it is cleared on every
+# path, so applying it again wakes staging again. It does not wait for staging
+# to come up: that would bill a runner for minutes of nothing. The README has
+# the caller. The run proves who it is with its OIDC token, so the product
+# stores no secret. The control plane takes a pull request only into its
+# staging branches, and a fork's pull request gets no token at all.
+name: Staging on label
+
+on:
+  workflow_call:
+    inputs:
+      product:
+        description: The product id the staging control plane knows the staging by.
+        type: string
+        required: true
+      hours:
+        description: How long to hold staging awake for the review, at most 12.
+        type: string
+        default: "8"
+
+permissions: {}
+
+jobs:
+  wake:
+    # Payload-only filter: any other label books no runner.
+    if: github.event.action == 'labeled' && github.event.label.name == 'agent:staging'
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+      pull-requests: write
+    steps:
+      # No token: the job holds no `actions: read`, so the report names the runner without asking the jobs API.
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+          token: ""
+
+      # agent:no-touch first, as in every workflow that acts on a request label.
+      - id: gate
+        uses: dodi-smart/.github/actions/agent-gate@v1
+        with:
+          labels:        ${{ toJson(github.event.pull_request.labels.*.name) }}
+          event-name:    ${{ github.event_name }}
+          event-action:  ${{ github.event.action }}
+          label:         ${{ github.event.label.name }}
+          request-label: 'agent:staging'
+          author:        ${{ github.event.pull_request.user.login }}
+          bots:          'allow'
+          skip-draft:    'false'
+          events:        'pull_request'
+
+      # The organisation variables say where the control plane is, so no
+      # caller names the host.
+      - id: wake
+        if: steps.gate.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/staging-wake@v1
+        with:
+          product: ${{ inputs.product }}
+          hours: ${{ inputs.hours }}
+          wait: "false"
+          hub-url: ${{ vars.STAGING_HUB_URL }}
+          audience: ${{ vars.STAGING_HUB_AUDIENCE }}
+
+      # Both comment steps run when the wake failed too, so the pull request
+      # says so; the wake step's failure fails the job.
+      - name: Write the comment
+        if: ${{ !cancelled() && steps.gate.outputs.proceed == 'true' }}
+        env:
+          OUTCOME: ${{ steps.wake.outcome }}
+          PHASE: ${{ steps.wake.outputs.phase }}
+          UNTIL: ${{ steps.wake.outputs.until }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          held=""
+          if [ -n "$UNTIL" ]; then
+            held=" Held until $(date -u -d "$UNTIL" '+%H:%M') UTC."
+          fi
+          {
+            if [ "$OUTCOME" != success ]; then
+              echo "Staging could not be woken: see [the run]($RUN_URL)."
+            elif [ "$PHASE" = awake ]; then
+              echo "Staging is awake.$held"
+            else
+              echo "Staging is waking (usually 3–10 min).$held"
+            fi
+          } > "$RUNNER_TEMP/staging-comment.md"
+
+      - uses: dodi-smart/.github/actions/sticky-comment@v1
+        if: ${{ !cancelled() && steps.gate.outputs.proceed == 'true' }}
+        with:
+          key: staging-wake
+          number: ${{ github.event.pull_request.number }}
+          body-file: ${{ runner.temp }}/staging-comment.md
+
+      # A request, never a record: cleared on every path, the refusal included.
+      # The comment keeps until when staging is held.
+      - name: Clear the request label
+        if: always()
+        uses: dodi-smart/.github/actions/clear-request-label@v1
+        with:
+          number: ${{ github.event.pull_request.number }}
+          label:  agent:staging

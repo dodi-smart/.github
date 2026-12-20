@@ -70,7 +70,7 @@ caller keeps working.
 | `pr-review.yml` | `ready_for_review`, `agent:review` | Second-opinion review, deeper when `actions/pr-level` says `elevated` (L3, a sensitive path or a `sec:` label). Publishes the `review / verdict` status and a `review-verdict.json` artifact |
 | `pr-checklist.yml` | pull request opened, ready, pushed, edited or merged; an edit of its comment | The level (L0 to L3) and the checklist for it in the `pr-checklist` comment: one section per role, each counted once its submit box is ticked by someone the role allows, read from the comment's edit history; the `post-merge` follow-ups once merged. Scripts only, no checkout. Outputs the result for a later gate; posts no status |
 | `pr-evidence.yml` | pull request opened, ready, review requested, pushed, edited, labeled `agent:evidence` or merged; the smoke summary, the checklist or the quiz changing; PR Checks finishing | Grades the pre-merge checklist and posts `evidence / gate` as the org App on every event, from the level, the required check, smoke freshness, the checklist and the quiz. Keeps the `pr-evidence` index comment linking every artifact, requests the review team once, writes the `review-guide` artifact with a model (never on a push) and the `merge-record` artifact once merged |
-| `pr-quiz.yml` | ready for review, a review request, `agent:quiz`, a push, an edit of its comment | At L2 and L3, a few multiple-choice questions on the change in the `pr-quiz` comment, answered by the review team and handed in with a Submit box. Each answer is an HMAC under `PR_QUIZ_KEY`; grading says pass or fail only. Advisory unless pr-evidence's `quiz-required` is on |
+| `pr-quiz.yml` | ready for review, a review request, `agent:quiz`, a push, an edit of its comment | At L2 and L3, a few multiple-choice questions on the change in the `pr-quiz` comment, answered by the review team and handed in with a Submit box. Each answer is an HMAC under `PR_QUIZ_KEY`; grading says pass or fail only. Holds the merge only at L3 with pr-evidence's `quiz-required` on; advisory otherwise |
 | `issue-triage.yml` | issue opened or reopened, `agent:triage`, `@claude triage`, manual dispatch with `issue-number`, a plain comment on an issue in `Needs info` | Classifies, sets fields, then plans or asks blocking questions with a draft message for a person to send. The answer, commented on the issue, runs it again. On an Epic or an Initiative the plan proposes child issues in a ```` ```children ```` block |
 | `issue-decompose.yml` | `agent:decompose`, applied by a person | Creates the children triage proposed on an Epic or an Initiative as sub-issues, with a script, not an agent. Nothing is created when one entry is bad. The rules are in `actions/decompose/decompose.sh` |
 | `issue-implement.yml` | `agent:implement`, `@claude implement` | Holdout tests from the plan's acceptance criteria, then code. A step pushes one commit to `feat\|fix\|chore/<n>-<slug>` and opens a draft PR. Requires a plan. |
@@ -2466,7 +2466,7 @@ on every pull request event, as the org App. Its description lists each part:
 | any | the required check is green on the head. While it runs the gate is pending, not failed |
 | L0, L1 | the pre-merge checklist's result is complete. At L1 smoke is shown, not required |
 | L2, L3 | also: a smoke summary by the pull request's author, for the head commit's tree, with a verdict other than `fail` |
-| any, with `quiz-required: true` | at L2 and up, also: the quiz passed or a reviewer confirmed a walkthrough |
+| L3, with `quiz-required: true` | also: the quiz passed or a reviewer confirmed a walkthrough; at L2 the quiz stays advisory |
 
 The smoke summary is the author's own comment with the `smoke-summary` marker
 and a JSON block naming the `tree` it was run on. A rebase keeps the tree, so it
@@ -2537,7 +2537,7 @@ jobs:
   evidence:
     uses: dodi-smart/.github/.github/workflows/pr-evidence.yml@v1
     with:
-      # quiz-required: true          # the quiz holds the merge at L2 and up
+      # quiz-required: true          # the quiz holds the merge at L3
       # guide: false                 # no model, everything else stays
       # required-check: checks / PR Checks
       # runner-weight: agent         # the guide's runner; light by default

@@ -223,6 +223,12 @@ inputs:
   github-token:
     description: 'Reads the running workflow file at two refs, for the mismatch check below. Needs contents: read.'
     default: ${{ github.token }}
+  agent-github-token:
+    description: >-
+      The token the agent works with, usually `github.token`, so the job needs
+      no `id-token: write`; what it posts is then github-actions[bot]'s. Empty:
+      the action trades the job's OIDC token for the Claude GitHub App's.
+    default: ''
   display-report:
     description: >-
       Write the agent's transcript to the job summary. Leave it on: a run that
@@ -462,6 +468,7 @@ runs:
       uses: anthropics/claude-code-action@v1
       with:
         claude_code_oauth_token: ${{ inputs.oauth-token }}
+        github_token: ${{ inputs.agent-github-token }}
         prompt: ${{ inputs.prompt }}
         use_sticky_comment: ${{ inputs.sticky-comment }}
         # Not inputs.track-progress. See the step above.

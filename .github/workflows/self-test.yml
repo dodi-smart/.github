@@ -692,8 +692,9 @@ jobs:
           set -euo pipefail
           python3 -c "
           import sys
-          from lib import load, D
-          steps = load('.github/workflows/pr-review.yml')['jobs']['review']['steps']
+          from lib import load, uses, D
+          jobs = load('.github/workflows/pr-review.yml')['jobs']
+          steps, publish = jobs['review']['steps'], jobs['publish']['steps']
 
           agent = [s for s in steps if 'run-agent@' in str(s.get('uses', ''))][0]
           env = agent.get('env') or {}
@@ -714,24 +715,109 @@ jobs:
               sys.exit('::error::PR Review passes run-agent a report-file outside agent-out, the one '
                        'directory the agent may write outside the checkout, so Claude Code refuses the write.')
 
-          verdict = [s for s in steps if s.get('id') == 'verdict'][0]
+          # The files cross to the publish job as an artifact, under one name.
+          up = [s for s in steps if 'actions/upload-artifact@' in uses(s)]
+          down = [s for s in publish if 'actions/download-artifact@' in uses(s)]
+          if any(m in uses(s) for s in publish for m in ('actions/checkout@', 'actions/run-agent@', 'claude-code-action@')):
+              sys.exit('::error::the PR Review publish job holds the App key, so it runs no agent and checks out no code.')
+          up_w = (up[0].get('with') or {}) if len(up) == 1 else {}
+          down_w = (down[0].get('with') or {}) if len(down) == 1 else {}
+          if (not up_w or up_w.get('name') != down_w.get('name')
+                  or 'review-body.md' not in str(up_w.get('path')) or 'review-verdict.json' not in str(up_w.get('path'))):
+              sys.exit('::error::the review job must upload review-body.md and review-verdict.json as one artifact '
+                       'and the publish job must download that same artifact, or the review never reaches the PR.')
+
+          verdict = [s for s in publish if s.get('id') == 'verdict'][0]
           if 'review-body.md' not in verdict['run']:
               sys.exit('::error::the verdict step no longer reads review-body.md, so the agent writes a '
                        'file nobody posts.')
 
-          guard = [s for s in steps if s.get('name', '').startswith('The review reached')][0]
+          guard = [s for s in publish if s.get('name', '').startswith('The review reached')][0]
           if 'steps.verdict.outputs.wrote' not in str(guard.get('if', '')):
               sys.exit('::error::the PR Review guard is not keyed on whether the agent wrote its verdict. '
                        'Counting comments cannot tell a silent review from a broken one.')
 
           # claude-code-action skips itself, reporting success, on any pull request
           # that changes a workflow file. Without this the guard blames the prompt.
+          out = str((jobs['review'].get('outputs') or {}).get('ran', ''))
+          if 'steps.agent.outputs.execution-file' not in out:
+              sys.exit('::error::the PR Review review job no longer hands on whether run-agent ran.')
           for s_ in (verdict, guard):
-              if 'agent.outputs.execution-file' not in str(s_.get('env', {})):
+              if 'needs.review.outputs.ran' not in str(s_.get('env', {})):
                   sys.exit('::error::PR Review no longer reads run-agent execution-file, so a run the '
                            'action skipped is reported as the agent writing nothing.')
           print('PR Review requires the file it posts')
           "
+
+      # An agent job names no secret but the agent's own, mints no App token and
+      # holds no `id-token: write` (AGENTS.md has why). Every agent job, a new one
+      # included, unless PENDING names it; an entry that starts passing is an
+      # error, so the list only shrinks.
+      - name: No agent job can reach the App key
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, os, re, sys
+          from lib import D, load, uses
+          AGENT_SECRETS = {'CLAUDE_CODE_OAUTH_TOKEN', 'AGENT_ENV_SECRET'}
+          MINTS = ('actions/app-token@', 'actions/create-github-app-token@')
+          EXPR = re.compile(re.escape(D.strip()) + r'(.*?)\}\}', re.S)
+          PENDING = {
+              'issue-triage.yml/triage':     'not yet split: the blocker mint follows the agent',
+              'issue-implement.yml/implement': 'not yet split: the push follows the agent',
+              'pr-iterate.yml/fix':          'not yet split: the push and the hand-off follow the agent',
+              'deps-verify.yml/verify':      'not yet split: the push, the label and the review request follow the agent',
+              'pr-evidence.yml/guide':       'not yet split: the guide is published with the App after the agent',
+              'pr-quiz.yml/generate':        'not yet split: the quiz is published with the App after the agent',
+              'claude-assist.yml/assist':    'no App key, but the agent trades OIDC for the Claude App token',
+          }
+
+          def problems(wf, job):
+              steps = job.get('steps') or []
+              # Workflow-level env and permissions reach every job that sets none.
+              # Only expressions count: a prompt may say the word.
+              blob = ' '.join(EXPR.findall(str(job) + str(wf.get('env') or {})))
+              found = []
+              names = re.findall(r'\bsecrets(\.\w+)?', blob)
+              if any(n == '' for n in names):
+                  found.append('reads the secrets context whole')
+              extra = sorted({n[1:] for n in names if n} - AGENT_SECRETS)
+              if extra:
+                  found.append('names ' + ', '.join(extra))
+              minted = sorted({uses(s) for s in steps if any(m in uses(s) for m in MINTS)})
+              if minted:
+                  found.append('mints an App token (' + ', '.join(minted) + ')')
+              perms = job.get('permissions', wf.get('permissions'))
+              if not isinstance(perms, dict):
+                  found.append('grants %r rather than a permissions map' % perms)
+              elif perms.get('id-token', 'none') != 'none':
+                  found.append('holds id-token: ' + perms['id-token'])
+              return found
+
+          bad, seen = [], set()
+          for path in sorted(glob.glob('.github/workflows/*.yml')):
+              f = os.path.basename(path)
+              if f == 'self-test.yml':
+                  continue
+              wf = load(path)
+              for jn, job in (wf.get('jobs') or {}).items():
+                  if not any('actions/run-agent@' in uses(s) or 'anthropics/claude-code-action@' in uses(s)
+                             for s in job.get('steps') or []):
+                      continue
+                  key = f + '/' + jn
+                  seen.add(key)
+                  found = problems(wf, job)
+                  if key in PENDING:
+                      if not found:
+                          bad.append(key + ' holds nothing the rule forbids now; drop it from PENDING')
+                  elif found:
+                      bad.append(key + ' runs an agent and ' + '; '.join(found))
+          for key in sorted(set(PENDING) - seen):
+              bad.append(key + ' is listed in PENDING but runs no agent')
+          if bad:
+              sys.exit('::error::' + ' | '.join(bad) + '. Move the App step to a job that needs the agent job and runs no agent.')
+          print('%d agent job(s) hold no App key, App token or id-token; %d pending' % (len(seen - set(PENDING)), len(PENDING)))
+          PY
 
       # A path outside agent-out is refused by Claude Code and the run still goes
       # green on a fallback report; a reader left on an old path reads nothing.

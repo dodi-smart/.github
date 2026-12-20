@@ -40,8 +40,13 @@
 #     workflow_run: { workflows: ['PR Checks'], types: [completed] }
 #   jobs:
 #     # Builds the lists; a tick on the pre-merge one is graded by evidence.
+#     # Not on workflow_run: pr-checklist has nothing to do there. Folded:
+#     # the marker's `: ` ends a plain YAML value.
 #     checklist:
-#       if: github.event_name != 'issue_comment' || contains(github.event.comment.body, '<!-- dodi-sticky: post-merge -->')
+#       if: >-
+#         github.event_name == 'pull_request_target'
+#         || (github.event_name == 'issue_comment'
+#           && contains(github.event.comment.body, '<!-- dodi-sticky: post-merge -->'))
 #       uses: dodi-smart/.github/.github/workflows/pr-checklist.yml@v1
 #       secrets: inherit
 #     quiz:
@@ -616,11 +621,11 @@ jobs:
     concurrency:
       group: pr-evidence-guide-${{ github.repository }}-${{ needs.evidence.outputs.number }}
       cancel-in-progress: true
+    # What the agent reads: the base, the pull request, its diff, its issue.
     permissions:
       contents: read
       pull-requests: read
       issues: read
-      id-token: write
     env:
       PR_NUMBER: ${{ needs.evidence.outputs.number }}
     steps:
@@ -662,6 +667,8 @@ jobs:
             publishes the files.
         with:
           oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # This job's GITHUB_TOKEN, so the job needs no `id-token: write`.
+          agent-github-token: ${{ github.token }}
           stage:   guide
           signals: ${{ needs.evidence.outputs.elevated == 'true' && 'elevated' || '' }}
           model-pin: ${{ vars.AGENT_MODEL_PIN }}
@@ -701,7 +708,7 @@ jobs:
           token:  ${{ steps.app.outputs.token }}
 
       - id: size
-        if: steps.app.outputs.token != ''
+        if: ${{ !cancelled() && steps.app.outputs.token != '' && steps.agent.outcome == 'success' }}
         uses: dodi-smart/.github/actions/pr-evidence@v1
         with:
           command: size
@@ -709,8 +716,10 @@ jobs:
 
       # The index comment as it is now: the evidence job may have written it
       # again while the model ran, and only the guide is this job's to change.
+      # From here on a failed agent does not stop the job: the index has to say
+      # the guide was not written, or its row stays "being written" for good.
       - id: index-now
-        if: steps.app.outputs.token != ''
+        if: ${{ !cancelled() && steps.app.outputs.token != '' }}
         uses: dodi-smart/.github/actions/sticky-comment@v1
         with:
           key:       pr-evidence
@@ -720,16 +729,18 @@ jobs:
           body-file: ${{ runner.temp }}/index-now.md
 
       - id: stored
-        if: steps.app.outputs.token != ''
+        if: ${{ !cancelled() && steps.app.outputs.token != '' }}
         uses: dodi-smart/.github/actions/pr-evidence@v1
         with:
           command:    state
           index-path: ${{ runner.temp }}/index-now.md
 
-      # A guide that was not written is not recorded; the tree it was asked
-      # for stays, so the next trigger, not every event, asks again.
+      # A guide that was not written is recorded as failed, and the request is
+      # dropped: the row says so, and the next ready for review, review
+      # request, smoke report or `agent:evidence` asks again. Not every event:
+      # a guide that keeps failing would cost a model run per check run.
       - id: state
-        if: steps.stored.outcome == 'success'
+        if: ${{ !cancelled() && steps.stored.outcome == 'success' }}
         uses: dodi-smart/.github/actions/pr-evidence@v1
         with:
           command:       guide-state
@@ -741,15 +752,8 @@ jobs:
           guide-url:     ${{ steps.publish.outputs.url }}
           guide-md-path: ${{ runner.temp }}/agent-out/review-guide.md
 
-      - if: steps.state.outcome == 'success'
-        env:
-          MD: ${{ runner.temp }}/agent-out/review-guide.md
-        run: |
-          # shellcheck disable=SC2016 # the backticks are Markdown
-          [ -s "$MD" ] || printf '_The review guide could not be written this time. Apply `agent:evidence` to try again._\n' > "$MD"
-
       - id: splice
-        if: steps.state.outcome == 'success'
+        if: ${{ !cancelled() && steps.state.outcome == 'success' }}
         uses: dodi-smart/.github/actions/pr-evidence@v1
         with:
           command:       splice
@@ -758,7 +762,7 @@ jobs:
           index-path:    ${{ runner.temp }}/index-now.md
           guide-md-path: ${{ runner.temp }}/agent-out/review-guide.md
 
-      - if: steps.splice.outcome == 'success'
+      - if: ${{ !cancelled() && steps.splice.outcome == 'success' }}
         uses: dodi-smart/.github/actions/sticky-comment@v1
         with:
           key:       pr-evidence

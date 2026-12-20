@@ -307,6 +307,9 @@ plan() {
           reason="a draft"
         elif [ "$status" = absent ] || [ "$status" = invalid ] || [ "$status" = regenerating ] || [ "$rose" = true ]; then
           action=generate; reason="the quiz is $status"; [ "$rose" = false ] || reason="the level rose to $LEVEL"
+        elif [ "${EVENT_ACTION}" = ready_for_review ] && [ "${SUBSTANTIVE:-false}" = true ]; then
+          # A draft's pushes run no plan, so none of them marked it stale.
+          action=generate; reason="the change since the questions is substantive"
         else
           reason="a quiz is already $status at $level_was"
         fi ;;

@@ -2580,7 +2580,8 @@ The review guide is written by a model, never on a push. A push only marks it
 outdated in the index. `agent:evidence` always asks for a new one; the next
 ready for review, review request or smoke summary from pr-ready brings one when
 the change since the guide is more than about 30 lines outside tests and docs,
-or the level rose. Once merged the App publishes `merge-record`: the level, the
+or the level rose. A guide the model could not write is marked so in the index,
+and the next of those events, or `agent:evidence`, asks again. Once merged the App publishes `merge-record`: the level, the
 checklist with who submitted each section and when, the quiz, the review
 verdicts, smoke and the SHAs.
 
@@ -2609,7 +2610,8 @@ the answers as text and says pass or fail, never which answer was wrong, with a
 **Try again** box while an attempt remains. Two attempts, then new questions
 once, then a "walkthrough done" box for a reviewer. A push big enough to
 outdate the guide outdates the quiz too, and new questions come on the same
-events as a new guide.
+events as a new guide. A draft runs no quiz job, unless `agent:quiz` asks;
+pushes made while it was a draft are weighed when it is marked ready.
 
 After each write of the comment the App posts a `quiz / record` commit status
 naming it. Only that body counts for the gate: an older one pasted back from
@@ -2625,8 +2627,13 @@ on:
   workflow_run: { workflows: ['PR Checks'], types: [completed] }
 jobs:
   # Builds the lists; a tick on the pre-merge one is graded by evidence.
+  # Not on workflow_run: pr-checklist has nothing to do there. Folded: the
+  # marker's `: ` ends a plain YAML value.
   checklist:
-    if: github.event_name != 'issue_comment' || contains(github.event.comment.body, '<!-- dodi-sticky: post-merge -->')
+    if: >-
+      github.event_name == 'pull_request_target'
+      || (github.event_name == 'issue_comment'
+        && contains(github.event.comment.body, '<!-- dodi-sticky: post-merge -->'))
     uses: dodi-smart/.github/.github/workflows/pr-checklist.yml@v1
     secrets: inherit
   quiz:

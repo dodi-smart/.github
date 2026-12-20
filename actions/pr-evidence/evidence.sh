@@ -67,7 +67,9 @@ state() {
 }
 
 # guide-state: STATE with the guide this run wrote recorded, so the next ready
-# event does not ask again. A guide that was not written is not recorded.
+# event does not ask again. A guide that was not written keeps the last one
+# written, drops the request and records the head it failed for: the row says
+# so, and guide-plan asks again on the next trigger.
 guide-state() {
   local s="${STATE:-}"
   [ -n "$s" ] || s='{}'
@@ -75,6 +77,8 @@ guide-state() {
     s=$(jq -c --arg head "${HEAD_SHA:-}" --arg tree "${HEAD_TREE:-}" --arg level "${LEVEL:-}" \
               --argjson size "${SIZE:-0}" --arg url "${GUIDE_URL:-}" \
           '.guide = {head: $head, tree: $tree, level: $level, size: $size, url: $url}' <<<"$s")
+  else
+    s=$(jq -c --arg head "${HEAD_SHA:-}" '.guide = ((.guide // {}) | del(.asked) | .failed = $head)' <<<"$s")
   fi
   out_block state "$s"
   echo "$s"
@@ -291,10 +295,10 @@ substantive() {
 # EVENT_ACTION is the event's kind: a pull request action, `smoke` for the
 # smoke summary, `comment` for another comment, `checks` for a finished run.
 guide-plan() {
-  local g head_tree tree asked level_was rose=false action=none reason
+  local g head_tree tree asked failed level_was rose=false action=none reason
   g="${GUIDE:-}"; [ -n "$g" ] || g='{}'
   head_tree="${HEAD_TREE:-}"
-  tree=$(jq -r '.tree // ""' <<<"$g"); asked=$(jq -r '.asked // ""' <<<"$g")
+  tree=$(jq -r '.tree // ""' <<<"$g"); asked=$(jq -r '.asked // ""' <<<"$g"); failed=$(jq -r '.failed // ""' <<<"$g")
   level_was=$(jq -r '.level // ""' <<<"$g")
   [ -z "$level_was" ] || [ "$(rank "${LEVEL:-}")" -le "$(rank "$level_was")" ] || rose=true
   if [ "$(rank "${LEVEL:-}")" -lt 1 ]; then
@@ -307,15 +311,18 @@ guide-plan() {
     if [ -z "$tree$asked" ]; then reason="no guide yet; the next event that is not a push asks for one"
     elif [ "$tree" = "$head_tree" ]; then reason="the guide is for this tree"
     else reason="the guide is outdated until a ready for review, a review request, agent:evidence or a smoke report"; fi
-  elif [ -z "$tree$asked" ]; then
+  elif [ -z "$tree$asked$failed" ]; then
     action=generate; reason="no guide yet"
   elif [ -n "$head_tree" ] && { [ "$tree" = "$head_tree" ] || [ "$asked" = "$head_tree" ]; } && [ "$rose" = false ]; then
     reason="a guide for this tree is written or asked for"
   else
     case "${EVENT_ACTION:-}" in
+      # A failed guide waits here too: not every event, or one that keeps
+      # failing would cost a model per check run.
       opened|reopened|ready_for_review|review_requested|smoke)
         if [ "$rose" = true ]; then action=generate; reason="the level rose to $LEVEL"
-        elif [ -z "$tree" ] || [ "${SUBSTANTIVE:-false}" = true ]; then action=generate; reason="the guide is outdated"
+        elif [ -z "$tree" ]; then action=generate; reason="no guide written yet"
+        elif [ "${SUBSTANTIVE:-false}" = true ]; then action=generate; reason="the guide is outdated"
         else reason="the change since the guide is not substantive"; fi ;;
       *) reason="the guide is outdated until a ready for review, a review request, agent:evidence or a smoke report" ;;
     esac
@@ -354,9 +361,11 @@ GUIDE_ROW='def link($t; $u): if ($u // "") == "" then "" else "[\($t)](\($u))" e
     ($st.guide // {}) as $g | ($st.head // "") as $head
     | if ($level | test("^L[1-3]$") | not) then empty
       elif ($g.head // "") == "" then
-        "| Review guide | \(if ($g.asked // "") != "" then "being written" else "none yet" end) | |"
+        "| Review guide | \(if ($g.asked // "") != "" then "being written"
+                           elif ($g.failed // "") != "" then "**could not be written** for \($g.failed[:7]): `agent:evidence` asks again, as does the next ready for review, review request or smoke report"
+                           else "none yet" end) | |"
       else
-        "| Review guide | for \($g.head[:7])\(if $g.head != $head and $head != "" then ", written before \($head[:7]): `agent:evidence` asks for a new one, and a substantive change gets one with the next ready for review, review request or smoke report" else "" end) | \(link("artifact"; $g.url)) |"
+        "| Review guide | for \($g.head[:7])\(if $g.head != $head and $head != "" then ", written before \($head[:7]): `agent:evidence` asks for a new one, and a substantive change gets one with the next ready for review, review request or smoke report" else "" end)\(if ($g.asked // "") == "" and ($g.failed // "") != "" then "; a new one **could not be written** for \($g.failed[:7])" else "" end) | \(link("artifact"; $g.url)) |"
       end;'
 # index: the pr-evidence comment. Every link in one place, because an
 # artifact is found only through the Artifacts tab and HTML opens as source
@@ -435,7 +444,8 @@ splice() {
     | (if ($L[0] // "" | startswith("<!-- dodi-sticky:")) then $L[2:] else $L end) as $L
     | [guide_row($st; $level)] as $row
     | ($L | index("<details><summary>Review guide, as Markdown</summary>")) as $d
-    | (if $d == null then $L
+    # No new Markdown: the guide kept in the state keeps its own.
+    | (if $d == null or $md == "" then $L
        else ($L[$d:] | index("</details>")) as $e
          | $L[:$d] + ($L[$d + $e + 1:] | if (.[0] // "x") == "" then .[1:] else . end) end) as $L
     | [$L[] | select(startswith("<!-- evidence-state:") | not)] as $L

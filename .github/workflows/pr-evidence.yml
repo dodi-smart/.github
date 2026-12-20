@@ -305,6 +305,10 @@ jobs:
         with:
           command:   read
           key:       ${{ secrets.PR_QUIZ_KEY }}
+          # Every event, workflow_run included: the action's own default knows
+          # only pull_request and issue_comment, and the state's signature
+          # covers the number, so without it a valid quiz reads as invalid.
+          number:    ${{ env.PR_NUMBER }}
           body-path: ${{ steps.comments.outputs.pr-quiz-path }}
           app-login: ${{ steps.app.outputs.login }}
           token:     ${{ steps.app.outputs.token }}

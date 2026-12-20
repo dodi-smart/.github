@@ -76,10 +76,14 @@ on:
 permissions: {}
 
 jobs:
+  # A draft books no runner: a draft gets no questions and its pushes have
+  # none to outdate. `agent:quiz` asks in so many words, so it runs on a draft
+  # too and the label is cleared.
   plan:
     if: >-
       startsWith(github.event_name, 'pull_request')
       && github.event.pull_request.state == 'open'
+      && (github.event.pull_request.draft != true || github.event.action == 'labeled')
       && contains(fromJSON('["opened","reopened","ready_for_review","review_requested","synchronize","edited","labeled"]'), github.event.action)
       && (github.event.action != 'labeled' || github.event.label.name == 'agent:quiz')
       && (github.event.action != 'edited' || (github.event.sender.type != 'Bot' && (github.event.changes.body || github.event.changes.title)))
@@ -190,11 +194,13 @@ jobs:
         run: echo "tree=$(gh api "/repos/$REPO/git/commits/$SHA" --jq .tree.sha)" >> "$GITHUB_OUTPUT"
 
       # Only a push or an edit with questions already there asks whether they
-      # went stale; the compare is one call.
+      # went stale; the compare is one call. So does ready for review, since
+      # the pushes made while it was a draft ran no plan.
       - id: substantive
         if: >-
           steps.level.outcome == 'success'
-          && contains(fromJSON('["synchronize","edited"]'), github.event.action)
+          && contains(fromJSON('["synchronize","edited","ready_for_review"]'), github.event.action)
+          && contains(fromJSON('["open","failed","passed","walkthrough","walkthrough-done"]'), steps.read.outputs.status)
         uses: dodi-smart/.github/actions/pr-evidence@v1
         with:
           command:   substantive
@@ -291,11 +297,11 @@ jobs:
     concurrency:
       group: pr-quiz-generate-${{ github.repository }}-${{ github.event.pull_request.number }}
       cancel-in-progress: false
+    # What the agent reads: the base, the pull request, its diff, its issue.
     permissions:
       contents: read
       pull-requests: read
       issues: read
-      id-token: write
     outputs:
       status: ${{ steps.render.outputs.status }}
     steps:
@@ -365,6 +371,8 @@ jobs:
             final message is the single word done.
         with:
           oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # This job's GITHUB_TOKEN, so the job needs no `id-token: write`.
+          agent-github-token: ${{ github.token }}
           stage:   quiz
           signals: ${{ needs.plan.outputs.elevated == 'true' && 'elevated' || '' }}
           model-pin: ${{ vars.AGENT_MODEL_PIN }}

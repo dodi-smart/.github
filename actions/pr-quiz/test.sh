@@ -50,6 +50,9 @@ same "a draft opened generates nothing"            "$(plan opened L2 '' '' '' tr
 same "opened ready generates"                      "$(plan opened L3 '')" generate
 same "L1 never has a quiz"                         "$(plan ready_for_review L1 '')" none
 same "a ready quiz is kept on ready for review"    "$(plan ready_for_review L2 "$open_l2")" none
+same "or with a small change since"                "$(plan ready_for_review L2 "$open_l2" false)" none
+same "a draft's substantive pushes regenerate on ready" "$(plan ready_for_review L2 "$open_l2" true)" generate
+same "a review request ignores the change size"    "$(plan review_requested L2 "$open_l2" true)" none
 same "a review request generates when none"        "$(plan review_requested L2 '')" generate
 same "a review request answers an outdated quiz"   "$(plan review_requested L2 '{"status":"regenerating","level":"L2"}')" generate
 same "a review request keeps an open quiz"         "$(plan review_requested L2 "$open_l2")" none

@@ -73,7 +73,10 @@ gs() { run env STATE='{"other":1}' HEAD_SHA=h2 HEAD_TREE=T2 LEVEL=L2 SIZE=40 "$@
 printf 'guide\n' > "$WORK/guide.md"
 same "a written guide is recorded"          "$(gs GUIDE_MD_PATH="$WORK/guide.md" GUIDE_URL=https://x/a/3)" \
   '{"other":1,"guide":{"head":"h2","tree":"T2","level":"L2","size":40,"url":"https://x/a/3"}}'
-same "a guide not written is not"           "$(gs GUIDE_MD_PATH="$WORK/none.md")" '{"other":1}'
+same "a guide not written records the failure" "$(gs GUIDE_MD_PATH="$WORK/none.md")" '{"other":1,"guide":{"failed":"h2"}}'
+same "and drops the request, keeping the last guide" \
+  "$(gs STATE='{"guide":{"head":"h1","tree":"T1","asked":"T2"}}' GUIDE_MD_PATH="$WORK/none.md")" '{"guide":{"head":"h1","tree":"T1","failed":"h2"}}'
+same "a written guide clears a failure"     "$(gs STATE='{"guide":{"failed":"h1"}}' GUIDE_MD_PATH="$WORK/guide.md" | jq -c '.guide | has("failed")')" false
 
 echo "comments"
 SM=$'<!-- dodi-sticky: smoke-summary -->\nSmoke\n<!-- smoke-result -->\n<details>\n\n```json\n{"tree":"T1","verdict":"pass","level":"S2","artifact":{"url":"https://github.com/o/r/pull/7/artifacts/41"}}\n```\n</details>'
@@ -218,6 +221,12 @@ same "a rise in level asks on a trigger"    "$(gp ready_for_review L3 "$G" T2 fa
 same "outdated: another comment waits"      "$(gp comment L2 "$G" T2 true)" none
 same "a failed guide is not retried alone"  "$(gp comment L2 '{"asked":"T2"}' T2)" none
 same "but is on a trigger for a new tree"   "$(gp ready_for_review L2 '{"asked":"T1"}' T2)" generate
+same "a recorded failure waits on a comment" "$(gp comment L2 '{"failed":"h2"}' T2)" none
+same "and on a check run"                   "$(gp checks L2 '{"failed":"h2"}' T2)" none
+same "and on a push"                        "$(gp synchronize L2 '{"failed":"h2"}' T2 true)" none
+same "a review request retries it"          "$(gp review_requested L2 '{"failed":"h2"}' T2)" generate
+same "for the same tree too"                "$(gp smoke L2 '{"failed":"h2"}' T2)" generate
+same "so does the request label"            "$(gp labeled L2 '{"failed":"h2"}' T2 '' agent:evidence)" generate
 
 echo "ask"
 stub /repos/o/r/pulls/7/reviews '[]'
@@ -265,6 +274,9 @@ same "and the team once asked"              "$(st_of "$WORK/index3.md" | jq -r .
 same "and the merge record"                 "$(st_of "$WORK/index3.md" | jq -r .record)" https://r/1
 same "whose row stays"                      "$(idx "$(st_of "$WORK/index3.md")" | grep -c '^| Merge record .*(https://r/1)')" 1
 same "no guide yet says so"                 "$(idx '{}' | grep -c '^| Review guide | none yet | |$')" 1
+same "a failed guide says so"               "$(idx '{"guide":{"failed":"feedface00"}}' | grep -c '^| Review guide | \*\*could not be written\*\* for feedfac: `agent:evidence` asks again')" 1
+same "asked again, it is being written"     "$(idx '{"guide":{"failed":"feedface00"}}' GUIDE_ASKED=T9 | grep -c '^| Review guide | being written | |$')" 1
+same "a failed new one keeps the old guide" "$(idx '{"guide":{"head":"abcdef0123","url":"https://g/1","failed":"feedface00"}}' | grep -c '^| Review guide | for abcdef0; a new one \*\*could not be written\*\* for feedfac | \[artifact\](https://g/1) |$')" 1
 same "no guide row at L0"                   "$(idx '{}' LEVEL=L0 | grep -c 'Review guide')" 0
 same "an outdated quiz says for which head" "$(idx '{}' QUIZ='{"status":"regenerating","outdated":"feedface00","answered_by":[]}' | grep -c '^| Quiz | \*\*outdated\*\* for feedfac')" 1
 same "a required quiz is advisory at L2"    "$(idx '{}' QUIZ_REQUIRED=true | grep -c '^| Quiz | open (advisory) |')" 1
@@ -290,6 +302,8 @@ run env STATE="$NEW" LEVEL=L2 INDEX_PATH="$WORK/now2.md" GUIDE_MD_PATH="$WORK/g2
 same "a second splice replaces the Markdown" "$(grep -c '^## New guide$' "$WORK/sp2.md") $(grep -c '^## Newer$' "$WORK/sp2.md") $(grep -c '<details>' "$WORK/sp2.md")" '0 1 1'
 grep -v 'New\|Newer' "$WORK/sp.md" > "$WORK/a"; grep -v 'New\|Newer' "$WORK/sp2.md" > "$WORK/b"
 same "and changes nothing else"             "$(cmp -s "$WORK/a" "$WORK/b" && echo same)" same
+run env STATE='{"guide":{"head":"abcdef0123","url":"https://g/2","failed":"feedface00"}}' LEVEL=L2 INDEX_PATH="$WORK/now2.md" GUIDE_MD_PATH="$WORK/none.md" "$E" splice
+same "a failed guide keeps the last one's Markdown" "$(grep -c '^## New guide$' "$WORK/log") $(grep -c '<details>' "$WORK/log") $(grep -c 'could not be written' "$WORK/log")" '1 1 1'
 run env STATE="$NEW" LEVEL=L2 INDEX_PATH="$WORK/none.md" GUIDE_MD_PATH="$WORK/g2.md" "$E" splice
 same "no comment yet: the guide and state alone" "$(grep -c '^## Newer$' "$WORK/log") $(grep -c 'evidence-state' "$WORK/log")" '1 1'
 

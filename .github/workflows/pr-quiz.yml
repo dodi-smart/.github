@@ -353,6 +353,10 @@ jobs:
             pr-evidence comment when there is one. The checkout is the base branch, for context. The pull request's
             code is not checked out, and nothing from it is to be run.
 
+            Every question is about the change itself: its answer turns on a line the diff adds, removes or
+            changes, or on what that line does to its callers. The surrounding code is context for a question, never
+            its subject: a question a reviewer could answer without reading the diff is the wrong question.
+
             Write exactly ${{ needs.plan.outputs.count }} questions. Each asks about one of these:
             a consequential decision in the change and what it trades away;
             how its components are wired together, who calls what and in which order;

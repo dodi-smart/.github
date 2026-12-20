@@ -252,6 +252,51 @@ pub_ false "no-touch first: no permission read"   false stranger User NONE      
 LBLS='["bug"]' ACT=labeled LBL=bug \
 pub_ false "a run that stops anyway reads nothing" false helper  User NONE         read     0
 
+echo "== sender: the public-repo check alone, for judge and dispatch =="
+# `gate.sh sender` (actions/sender-check) runs before a workflow that runs no
+# agent mints the org App token. It judges the sender exactly as above, and
+# makes no other call: no live label read, even with agent:no-touch on the PR,
+# since judge and dispatch have no item of their own to stop on. ITEM names the
+# payload key the sender authored (default: review, on a PR carrying no-touch).
+# $1 want, $2 desc, $3 private, $4 sender, $5 sender type, $6 the sender's
+# author_association, $7 permission answer, $8 want gh calls (all of them)
+sen_() {
+  jq -n --argjson p "$3" --arg s "$4" --arg t "$5" --arg a "$6" --arg item "${ITEM-review}" '{
+      repository: {private: $p},
+      sender: (if $s == "" then null else {login: $s, type: $t} end),
+      pull_request: {number: 7, user: {login: "member"}, author_association: "MEMBER",
+                     labels: [{name: "agent:no-touch"}]}
+    } | if $item == "" then . else .[$item] = {user: {login: $s}, author_association: $a} end' > "$TMP/sender.json"
+  export GITHUB_OUTPUT="$TMP/out"; : > "$GITHUB_OUTPUT"; : > "$TMP/gh.log"
+  PATH="$TMP/bin:$PATH" FAKE_GH_LOG="$TMP/gh.log" FAKE_GH_LABELS='["agent:no-touch"]' FAKE_GH_PERMISSION="$7" \
+  REPO=o/r GITHUB_EVENT_PATH="$TMP/sender.json" bash "$HERE/gate.sh" sender >"$TMP/log" 2>&1
+  local got calls mark
+  got=$(grep '^proceed=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2)
+  calls=$(wc -l < "$TMP/gh.log" | tr -d ' ')
+  if [ "$got" = "$1" ] && [ "$calls" = "$8" ] && ! grep -q '/labels' "$TMP/gh.log"; then mark="ok  "; pass=$((pass+1))
+  else mark="FAIL"; fail=$((fail+1)); fi
+  printf '  %s %-46s proceed=%-6s gh-calls=%s\n' "$mark" "$2" "$got" "$calls"
+}
+sen_ false "stranger reviews a PR"                  false stranger User NONE         read     1
+sen_ false "read-only collaborator reviews"         false helper   User COLLABORATOR read     1
+sen_ false "permission read fails: stop"            false stranger User NONE         FAIL     1
+ITEM=issue \
+sen_ false "stranger edits their issue"             false stranger User NONE         none     1
+ITEM=pull_request \
+sen_ false "stranger pushes to a fork PR"           false stranger User CONTRIBUTOR  read     1
+sen_ true  "the judge App's review"                 false 'dodi-judge[bot]' Bot NONE none     0
+sen_ true  "collaborator with write reviews"        false writer   User COLLABORATOR write    1
+ITEM='' \
+sen_ true  "workflow_dispatch by a maintainer"      false keeper   User ''           maintain 1
+ITEM='' \
+sen_ true  "no sender (a schedule)"                 false ''       ''   ''           none     0
+sen_ true  "private repo: no read at all"           true  stranger User NONE         read     0
+# Only proceed, reason and mode: the agent rules below never ran.
+sen_ true  "org member reviews"                     false member   User MEMBER       ''       0
+if grep -qv '^\(proceed\|reason\|mode\)=' "$GITHUB_OUTPUT"; then
+  echo "  FAIL   ^ sender mode wrote more than proceed, reason and mode"; fail=$((fail+1))
+fi
+
 echo "== kind: the one dependency-bot list, read by other scripts =="
 kind_() {
   local got mark; got="$(bash "$HERE/gate.sh" kind "$2")"

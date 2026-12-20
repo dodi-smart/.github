@@ -410,6 +410,7 @@ Renovate marker, and a bump releases as `chore(deps)`.
 | Action | Purpose |
 |---|---|
 | `actions/agent-gate` | Decides whether an agent may run. Evaluates `agent:no-touch` first, always, and on a public repo stops any run a non-member without write access started. |
+| `actions/sender-check` | The agent gate's public-repo rule alone, for a workflow that holds the org App key but runs no agent (judge, dispatch). On a public repo, `proceed` is `false` when a non-member without write access caused the event; condition every App-token step on it |
 | `actions/decompose` | Files the confirmed children of an Epic or an Initiative. `decompose.sh parse` is the pure check of the proposal and `run` the writes; `DRY_RUN=1` writes nothing |
 | `actions/run-agent` | Invokes the agent with the org's tool allowlist and reporting defaults, on the model `actions/pick-model` chooses for its `stage`. Does not start it when the running workflow file differs from the default branch, says why a run stopped (`why`), warns when claude-code-action skipped itself (and fails with `fail-on-self-skip`), and with `report-file` guarantees a valid report file on every path. The agent may write outside the checkout only under `output-dir` (`${{ runner.temp }}/agent-out`, recreated empty on every call), so `report-file` and every other file a prompt asks for go there; `write-files` is deprecated and ignored |
 | `actions/pr-facts` | Resolves the PR from a number or a pull_request, workflow_run or status event, and checks it is open, not a fork, and at the expected head |
@@ -599,7 +600,9 @@ comment or review on a public repo, and org secrets shared with every repo reach
 it. So there the gate lets a run proceed only when the person who caused the
 event is an org member or a collaborator with write access. A member's
 `agent:*` label or `@claude` command on a stranger's issue still works: that
-member is the one asking. Private repos are not affected.
+member is the one asking. Private repos are not affected. Judge and dispatch
+run no agent but hold the org App key, so they run the same check, through
+`actions/sender-check`, before they mint a token.
 
 **No agent merges anything.** Dependency verification posts a verdict, and may
 push a fix commit for code the update broke. The implement workflow opens a
@@ -1857,7 +1860,9 @@ issue type but Chore, an unset type included, and
 `pr-iterate` adds `agent:judge` once the review approves such a head. A repo
 without the `judge.yml` caller gets no verdict, so its non-Chore agent PRs wait
 for a person. Kill switch:
-the variable `FACTORY_JUDGE` set to `false`.
+the variable `FACTORY_JUDGE` set to `false`. On a public repo an event whose
+sender is not an org member, a collaborator with write access or an App changes
+nothing (`actions/sender-check`), and no App token is minted for it.
 
 ## Dispatch
 
@@ -1928,7 +1933,9 @@ the dispatcher reads the link, not the block.
 The org App applies the label, because a `GITHUB_TOKEN` label starts no
 workflow. A held run mints only a read-only token, for the App's login; the
 write token is minted only to label. With no App configured nothing is
-dispatched. A read that fails holds. Runs never overlap in one repo, so two
+dispatched. On a public repo a run that a non-member without write access
+started holds before any token is minted (`actions/sender-check`); the schedule
+picks up whatever it would have dispatched. A read that fails holds. Runs never overlap in one repo, so two
 cannot both see room under the cap. The job summary gives the decision, the
 WIP, the median wait and the month's spend.
 

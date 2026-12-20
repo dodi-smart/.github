@@ -1711,6 +1711,32 @@ jobs:
           print('agent gates filter on the payload, report their selector and check agent:no-touch first')
           PY
 
+      # Judge and dispatch run no agent, so they pass no agent gate, yet they
+      # hold the org App key and a stranger's event starts them on a public repo.
+      # Each runs actions/sender-check right after runner-report, and every step
+      # that takes the App key runs only when it proceeded.
+      - name: Judge and dispatch judge the sender before the App key
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sys
+          from lib import conjuncts, load, uses
+
+          bad = []
+          for f in ['judge', 'dispatch']:
+              for jid, job in load('.github/workflows/' + f + '.yml')['jobs'].items():
+                  steps = job.get('steps') or []
+                  if len(steps) < 2 or 'actions/sender-check@' not in uses(steps[1]) or steps[1].get('id') != 'sender':
+                      bad.append(f + ': job ' + jid + ' does not run sender-check (id sender) right after runner-report')
+                  for st in steps:
+                      if 'GH_APP_PRIVATE_KEY' in str(st.get('with') or {}) \
+                              and "steps.sender.outputs.proceed == 'true'" not in conjuncts(st.get('if', '')):
+                          bad.append(f + ': step ' + str(st.get('id') or st.get('uses')) + ' takes the App key without the sender check')
+          if bad:
+              sys.exit('::error::' + '; '.join(bad))
+          print('judge and dispatch check the sender before any App token')
+          PY
+
       # A request label left on a refused or unserved request makes asking
       # again do nothing. Every workflow passing `request-label:` clears it
       # from an `always()` job through actions/release-request, keyed on the

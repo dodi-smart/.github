@@ -53,9 +53,15 @@ jobs:
         with:
           selector: light
 
+      # Before any App token: on a public repo anyone can review, edit an issue
+      # or close a PR, and none of that may reach the App key.
+      - id: sender
+        uses: dodi-smart/.github/actions/sender-check@v1
+
       # A read-only token, for the App's login that names the agent PRs, and
       # for the issue read: across the org, so a blocker in another repo counts.
       - id: app
+        if: steps.sender.outputs.proceed == 'true'
         uses: dodi-smart/.github/actions/app-token@v1
         with:
           client-id:        ${{ secrets.GH_APP_CLIENT_ID }}
@@ -64,6 +70,7 @@ jobs:
           all-repositories: 'true'
 
       - id: next
+        if: steps.sender.outputs.proceed == 'true'
         uses: dodi-smart/.github/actions/factory@v1
         with:
           command:             next
@@ -78,7 +85,7 @@ jobs:
       # The write token only on the path that labels. The label is in the
       # universal set, so it exists.
       - id: app-write
-        if: steps.next.outputs.action == 'dispatch'
+        if: steps.sender.outputs.proceed == 'true' && steps.next.outputs.action == 'dispatch'
         uses: dodi-smart/.github/actions/app-token@v1
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
@@ -98,8 +105,8 @@ jobs:
 
       - if: always()
         env:
-          ACTION: ${{ steps.next.outputs.action }}
-          REASON: ${{ steps.next.outputs.reason }}
+          ACTION: ${{ steps.next.outputs.action || (steps.sender.outputs.proceed == 'false' && 'hold' || '') }}
+          REASON: ${{ steps.next.outputs.reason || steps.sender.outputs.reason }}
           WIP:    ${{ steps.next.outputs.wip }}
           WAIT:   ${{ steps.next.outputs.review-wait-h }}
           SPEND:  ${{ steps.next.outputs.spend }}

@@ -1,3 +1,14 @@
+## [1.66.1](https://github.com/dodi-smart/.github/compare/v1.66.0...v1.66.1) (2026-12-20)
+
+### 🐛 Bug Fixes
+
+* **agent-gate:** stop agent runs an outsider starts on a public repo ([3e47e2c](https://github.com/dodi-smart/.github/commit/3e47e2c15a5d9fdc208985e0156976c70c71507b))
+
+### ⬆️ Dependencies
+
+* **deps:** update 1password/load-secrets-action action to v5.0.2 ([#286](https://github.com/dodi-smart/.github/issues/286)) ([a005da8](https://github.com/dodi-smart/.github/commit/a005da8589209e6a2ad92b4a153cb3477ab297ba))
+* **deps:** update dtolnay/rust-toolchain digest to d915a31 ([343f355](https://github.com/dodi-smart/.github/commit/343f355e4dfa1654bb48b37542f58ab2ef81cc33))
+
 ## [1.66.0](https://github.com/dodi-smart/.github/compare/v1.65.1...v1.66.0) (2026-12-19)
 
 ### ✨ Features

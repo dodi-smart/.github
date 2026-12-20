@@ -1,3 +1,9 @@
+## [1.67.1](https://github.com/dodi-smart/.github/compare/v1.67.0...v1.67.1) (2026-12-20)
+
+### 🐛 Bug Fixes
+
+* **pr-evidence:** hold the merge on a required quiz only at L3 ([#295](https://github.com/dodi-smart/.github/issues/295)) ([ea28381](https://github.com/dodi-smart/.github/commit/ea28381055f6a969a3c3c90f97f81250033b050b))
+
 ## [1.67.0](https://github.com/dodi-smart/.github/compare/v1.66.1...v1.67.0) (2026-12-20)
 
 ### ✨ Features

@@ -1,3 +1,9 @@
+## [1.68.1](https://github.com/dodi-smart/.github/compare/v1.68.0...v1.68.1) (2026-12-20)
+
+### 🐛 Bug Fixes
+
+* **pr-evidence:** start the guide and quiz agents with the job's own token ([#297](https://github.com/dodi-smart/.github/issues/297)) ([c275e15](https://github.com/dodi-smart/.github/commit/c275e1581cbcad0d06d835d99e40bd4e06f6bb53))
+
 ## [1.68.0](https://github.com/dodi-smart/.github/compare/v1.67.3...v1.68.0) (2026-12-20)
 
 ### ✨ Features

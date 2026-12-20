@@ -40,7 +40,7 @@
 #             box for a reviewer.
 #
 # The quiz is advisory unless pr-evidence's `quiz-required` is true, where it
-# holds `evidence / gate` at L2 and up.
+# holds `evidence / gate` at L3.
 #
 # Caller (the same file as pr-evidence; see there):
 #   on:

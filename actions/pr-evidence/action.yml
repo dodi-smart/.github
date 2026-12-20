@@ -27,7 +27,7 @@ inputs:
   smoke:        { description: 'The smoke command output (gate, index, record)', default: '' }
   checklist:    { description: 'The checklist command output (gate, index, record)', default: '' }
   quiz:         { description: "The quiz's verified state, from actions/pr-quiz read (gate, index, record)", default: '' }
-  quiz-required: { description: '"true": the quiz holds the merge at L2 and up (gate, index)', default: 'false' }
+  quiz-required: { description: '"true": the quiz holds the merge at L3; at L2 it stays advisory (gate, index)', default: 'false' }
   state:        { description: "The index comment's state JSON (guide-state, ask, index, splice)", default: '' }
   from:         { description: 'The head the guide or quiz was written for (substantive)', default: '' }
   to:           { description: 'The head now (substantive)', default: '' }

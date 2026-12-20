@@ -157,8 +157,12 @@ same "L1 says smoke is advisory"            "$(got description | grep -c 'smoke 
 same "L2: stale smoke fails"                "$(gate L2 "$S_STALE" "$C_DONE" "$Q_OPEN")" failure
 same "and says so"                          "$(got gate | jq -r '.blocking | join(";")')" 'smoke stale'
 same "L2: fresh smoke, done list, open quiz (advisory)" "$(gate L2 "$S_OK" "$C_DONE" "$Q_OPEN")" success
-same "L2: a required quiz that is open fails" "$(gate L2 "$S_OK" "$C_DONE" "$Q_OPEN" true)" failure
-same "L2: a failed attempt is not a pass"   "$(gate L2 "$S_OK" "$C_DONE" '{"status":"failed"}' true)" failure
+same "L2: a required quiz is still advisory" "$(gate L2 "$S_OK" "$C_DONE" "$Q_OPEN" true)" success
+same "and says so"                          "$(got description | grep -c 'quiz open (advisory)')" 1
+same "L3: a required quiz that is open fails" "$(gate L3 "$S_OK" "$C_DONE" "$Q_OPEN" true)" failure
+same "and blocks on it"                     "$(got gate | jq -r '.blocking | join(";")')" 'quiz open'
+same "L3: a failed attempt is not a pass"   "$(gate L3 "$S_OK" "$C_DONE" '{"status":"failed"}' true)" failure
+same "L3: without quiz-required it is advisory" "$(gate L3 "$S_OK" "$C_DONE" "$Q_OPEN")" success
 same "L3: a required quiz passed"           "$(gate L3 "$S_OK" "$C_DONE" "$Q_PASS" true)" success
 same "L3: a confirmed walkthrough counts"   "$(gate L3 "$S_OK" "$C_DONE" '{"status":"walkthrough-done"}' true)" success
 same "L3: a missing checklist fails"        "$(gate L3 "$S_OK" '{"present":false,"complete":false,"open":[]}' "$Q_PASS")" failure
@@ -263,6 +267,8 @@ same "whose row stays"                      "$(idx "$(st_of "$WORK/index3.md")" 
 same "no guide yet says so"                 "$(idx '{}' | grep -c '^| Review guide | none yet | |$')" 1
 same "no guide row at L0"                   "$(idx '{}' LEVEL=L0 | grep -c 'Review guide')" 0
 same "an outdated quiz says for which head" "$(idx '{}' QUIZ='{"status":"regenerating","outdated":"feedface00","answered_by":[]}' | grep -c '^| Quiz | \*\*outdated\*\* for feedfac')" 1
+same "a required quiz is advisory at L2"    "$(idx '{}' QUIZ_REQUIRED=true | grep -c '^| Quiz | open (advisory) |')" 1
+same "and required at L3"                   "$(idx '{}' QUIZ_REQUIRED=true LEVEL=L3 | grep -c '^| Quiz | open |')" 1
 
 echo "splice"
 # The comment as it is now, newer than the run that asked for the guide: its

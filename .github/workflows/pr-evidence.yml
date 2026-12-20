@@ -66,7 +66,7 @@ name: PR Evidence
 on:
   workflow_call:
     inputs:
-      # "true": the quiz holds the merge at L2 and up. Until then it is shown
+      # "true": the quiz holds the merge at L3. At L2, and until then, it is shown
       # as advisory.
       quiz-required: { type: boolean, default: false }
       # Write the review guide with a model. false keeps everything else.

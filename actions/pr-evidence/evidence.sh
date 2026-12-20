@@ -191,37 +191,45 @@ checks() {
   echo "${REQUIRED_CHECK:-required check}: $r"
 }
 
+# Whether the quiz holds the merge: only with QUIZ_REQUIRED, and only at L3.
+# gate decides with it and the index labels with it, so both say the same.
+# shellcheck disable=SC2016
+QUIZ_NEEDED='def quiz_needed($level; $qreq):
+  $qreq == "true" and (({"L0": 0, "L1": 1, "L2": 2, "L3": 3}[$level] // -1) >= 3);'
+
 # gate: the one status. Per level:
 #   all     the required check green on the head: pending while it runs, so
 #           the status says wait rather than fail
 #   L0, L1  the checklist complete; at L1 a smoke result is shown, never required
 #   L2, L3  also a smoke result on the head tree, at the level's depth (L2 S2,
 #           L3 S3), whose verdict is not fail
-#   quiz    required only when QUIZ_REQUIRED is true, at L2 and up: passed, or
-#           the walkthrough confirmed. Otherwise shown as advisory.
+#   quiz    required only when QUIZ_REQUIRED is true, and only at L3: passed,
+#           or the walkthrough confirmed. At L2, or without QUIZ_REQUIRED, it
+#           is shown as advisory.
 gate() {
   local r
   # shellcheck disable=SC2016
   r=$(jq -cn --arg level "${LEVEL:-}" --argjson smoke "${SMOKE:-null}" --argjson cl "${CHECKLIST:-null}" \
-             --arg checks "${CHECKS:-unknown}" --argjson quiz "${QUIZ:-null}" --arg qreq "${QUIZ_REQUIRED:-false}" '
+             --arg checks "${CHECKS:-unknown}" --argjson quiz "${QUIZ:-null}" --arg qreq "${QUIZ_REQUIRED:-false}" "$QUIZ_NEEDED"'
     def rank: {"L0": 0, "L1": 1, "L2": 2, "L3": 3}[.] // -1;
     ($level | rank) as $r
     | ($smoke // {state: "missing", ok: false}) as $s
     | ($cl // {present: false, complete: false, open: []}) as $c
     | (($quiz // {}).status // "absent") as $q
     | ($q | IN("passed", "walkthrough-done")) as $qok
+    | quiz_needed($level; $qreq) as $qneed
     | [ (if $r < 0 then "level unknown" else empty end),
         (if $checks == "success" or $checks == "pending" then empty else "checks \($checks)" end),
         (if ($c.present | not) then "checklist missing" elif ($c.complete | not) then "checklist open: \($c.open | join(", "))" else empty end),
         (if $r >= 2 and ($s.ok | not) then "smoke \($s.state)" else empty end),
-        (if $r >= 2 and $qreq == "true" and ($qok | not) then "quiz \($q)" else empty end) ] as $block
+        (if $qneed and ($qok | not) then "quiz \($q)" else empty end) ] as $block
     | {state: (if $block != [] then "failure" elif $checks == "pending" then "pending" else "success" end),
        blocking: ($block + (if $checks == "pending" then ["checks pending"] else [] end)),
        parts: {
          checks: $checks,
          smoke: (if $r < 1 then "n/a" else "\($s.state)\(if $r == 1 then " (advisory)" else "" end)" end),
          checklist: (if $c.present then "\($c.ticked)/\($c.items)" else "missing" end),
-         quiz: (if $r < 2 then "n/a" else "\($q)\(if $qreq == "true" then "" else " (advisory)" end)" end)}}
+         quiz: (if $r < 2 then "n/a" else "\($q)\(if $qneed then "" else " (advisory)" end)" end)}}
     | .description = ("\($level): checks \(.parts.checks) · smoke \(.parts.smoke) · checklist \(.parts.checklist) · quiz \(.parts.quiz)" | .[:140])')
   out state "$(jq -r .state <<<"$r")"
   out description "$(jq -r .description <<<"$r")"
@@ -376,7 +384,7 @@ index() {
          --argjson quiz "${QUIZ:-null}" --arg qreq "${QUIZ_REQUIRED:-false}" --arg mention "${MENTION:-}" \
          --arg cl_url "${CHECKLIST_URL:-}" --arg quiz_url "${QUIZ_URL:-}" --arg record "${RECORD_URL:-}" \
          --arg asked "${GUIDE_ASKED:-}" --arg requested "${REQUESTED:-}" \
-         --arg md "$guide_md" --arg run "${RUN_URL:-}" "$GUIDE_ROW"'
+         --arg md "$guide_md" --arg run "${RUN_URL:-}" "$QUIZ_NEEDED$GUIDE_ROW"'
     def ok($b): if $b then "✅" else "❌" end;
     ($st0 | .head = $head
       | if $asked != "" then .guide.asked = $asked else . end
@@ -397,7 +405,7 @@ index() {
       guide_row($st; $level),
       (if $cl != null then "| Checklist | \(if $cl.present then "\($cl.ticked)/\($cl.items)\(if $cl.open != [] then ", open: \($cl.open | join(", "))" else "" end)\([($cl.roles // {}) | to_entries[] | select(.value.submitted) | "\(.key) by @\(.value.submitted_by)"] | if . == [] then "" else ", submitted: " + join(", ") end)" else "not written yet" end) | \(link("comment"; $cl_url)) |" else empty end),
       (if $quiz != null and ($quiz.status // "absent") != "absent" then
-        "| Quiz | \(if $quiz.status == "regenerating" and ($quiz.outdated // "") != "" then "**outdated** for \($quiz.outdated[:7])" else $quiz.status end)\(if ($quiz.answered_by // []) != [] then " by \($quiz.answered_by | map("@" + .) | join(", "))" else "" end)\(if $qreq == "true" then "" else " (advisory)" end) | \(link("comment"; $quiz_url)) |"
+        "| Quiz | \(if $quiz.status == "regenerating" and ($quiz.outdated // "") != "" then "**outdated** for \($quiz.outdated[:7])" else $quiz.status end)\(if ($quiz.answered_by // []) != [] then " by \($quiz.answered_by | map("@" + .) | join(", "))" else "" end)\(if quiz_needed($level; $qreq) then "" else " (advisory)" end) | \(link("comment"; $quiz_url)) |"
        else empty end),
       (if ($st.record // "") != "" then "| Merge record | written at merge | \(link("artifact"; $st.record)) |" else empty end),
       "",

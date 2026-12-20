@@ -1,3 +1,9 @@
+## [1.67.2](https://github.com/dodi-smart/.github/compare/v1.67.1...v1.67.2) (2026-12-20)
+
+### 🐛 Bug Fixes
+
+* **agent-gate:** judge and dispatch check the sender before minting the App token ([#294](https://github.com/dodi-smart/.github/issues/294)) ([f25468a](https://github.com/dodi-smart/.github/commit/f25468a56d4b52314219a0f0095508bdb2ce25c3))
+
 ## [1.67.1](https://github.com/dodi-smart/.github/compare/v1.67.0...v1.67.1) (2026-12-20)
 
 ### 🐛 Bug Fixes

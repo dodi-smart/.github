@@ -1,0 +1,24 @@
+# The agent gate's public-repo sender rule alone (`gate.sh sender`), for a
+# workflow that holds the org App key but runs no agent. Run it before the App
+# token is minted and condition that step on `proceed`. AGENTS.md has the why.
+name: Sender check
+description: On a public repo, stop a run that a non-member without write access started.
+
+outputs:
+  proceed:
+    description: '"true" when the sender may start this run'
+    value: ${{ steps.check.outputs.proceed }}
+  reason:
+    description: 'Why it stopped, or why it proceeded'
+    value: ${{ steps.check.outputs.reason }}
+
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      env:
+        REPO:        ${{ github.repository }}
+        GH_TOKEN:    ${{ github.token }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: '"$ACTION_PATH/../agent-gate/gate.sh" sender'

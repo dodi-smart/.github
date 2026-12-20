@@ -51,7 +51,7 @@ outsider_check() {
   stop "public repo: $sender is not an org member or a collaborator with write access (${perm:-none})"
 }
 go() {
-  live_no_touch
+  [ "$sender_only" = 1 ] || live_no_touch
   outsider_check
   {
     echo "proceed=true"
@@ -89,6 +89,12 @@ author_kind() {
   esac
 }
 if [ "${1:-}" = kind ]; then author_kind "${2:-}"; exit 0; fi
+# `gate.sh sender` judges only the event's sender, through go(), for a workflow
+# that holds the org App key but runs no agent and has no item of its own to
+# read agent:no-touch from (actions/sender-check). It skips the live label read
+# and every rule below, and proceeds or stops on the public-repo check alone.
+sender_only=0
+if [ "${1:-}" = sender ]; then sender_only=1; go "the sender may start this run"; fi
 kind="$(author_kind "${AUTHOR:-}")"
 {
   echo "author-kind=$kind"

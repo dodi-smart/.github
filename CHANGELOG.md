@@ -1,3 +1,9 @@
+## [1.68.0](https://github.com/dodi-smart/.github/compare/v1.67.3...v1.68.0) (2026-12-20)
+
+### ✨ Features
+
+* **staging-wake:** wake an on-demand staging over OIDC and hold a deploy while it sleeps ([3dc62ba](https://github.com/dodi-smart/.github/commit/3dc62ba7921f9577413d31f27a80cb42323762db))
+
 ## [1.67.3](https://github.com/dodi-smart/.github/compare/v1.67.2...v1.67.3) (2026-12-20)
 
 ### 🐛 Bug Fixes

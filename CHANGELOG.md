@@ -1,3 +1,9 @@
+## [1.68.2](https://github.com/dodi-smart/.github/compare/v1.68.1...v1.68.2) (2026-12-20)
+
+### 🐛 Bug Fixes
+
+* **pr-quiz:** read the quiz on every event and ask only about the change ([#298](https://github.com/dodi-smart/.github/issues/298)) ([00cd086](https://github.com/dodi-smart/.github/commit/00cd086bada3722dd3fa41dac30a2fba6ea57205))
+
 ## [1.68.1](https://github.com/dodi-smart/.github/compare/v1.68.0...v1.68.1) (2026-12-20)
 
 ### 🐛 Bug Fixes

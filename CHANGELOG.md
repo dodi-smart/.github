@@ -1,3 +1,10 @@
+## [1.67.0](https://github.com/dodi-smart/.github/compare/v1.66.1...v1.67.0) (2026-12-20)
+
+### ✨ Features
+
+* **pr-artifact:** publish a pull request artifact bound to the head commit ([3df6682](https://github.com/dodi-smart/.github/commit/3df6682a81f85a8c3b4add04309dfe637d55ad2f))
+* **pr-evidence:** add the evidence gate, review guide and review quiz ([1215fa5](https://github.com/dodi-smart/.github/commit/1215fa501953f400949c15e585bff46620a3daa6))
+
 ## [1.66.1](https://github.com/dodi-smart/.github/compare/v1.66.0...v1.66.1) (2026-12-20)
 
 ### 🐛 Bug Fixes

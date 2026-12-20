@@ -1,3 +1,9 @@
+## [1.67.3](https://github.com/dodi-smart/.github/compare/v1.67.2...v1.67.3) (2026-12-20)
+
+### 🐛 Bug Fixes
+
+* **pr-review:** keep the org App key out of the agent's job ([0e632f8](https://github.com/dodi-smart/.github/commit/0e632f865b8dff9bd715899b6569863c932bb788)), references [#293](https://github.com/dodi-smart/.github/issues/293)
+
 ## [1.67.2](https://github.com/dodi-smart/.github/compare/v1.67.1...v1.67.2) (2026-12-20)
 
 ### 🐛 Bug Fixes

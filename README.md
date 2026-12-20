@@ -1796,12 +1796,23 @@ the comment a person reads. This is a contract: other workflows merge on it.
   reviewer would not merge with. `mode` is `full` for a whole pull request and
   `scoped` for a bot's trailered commits.
 
-The job writes both from the agent's file and fails closed: a missing or
+The `publish` job writes both from the agent's file and fails closed: a missing or
 malformed file, an unknown verdict, or `approve` with a blocking finding all
 become `changes`. The status is posted with the org App's token, because asking
 for `statuses: write` in the workflow would break every caller that does not
 grant it. The App needs the Commit statuses permission (read and write). Without
 it the run warns and posts no status.
+
+The agent never shares a job with the App key. The `review` job runs it with the
+Claude token and that job's own GITHUB_TOKEN: this repo only, read access plus
+`pull-requests: write` for the inline comments, gone when the job ends. So the
+inline comments are github-actions[bot]'s. The agent's two files leave that job
+as the `review-agent-output` artifact. `publish` runs no agent and no code from
+the pull request, reads those files as untrusted text (size-capped, parsed with
+jq, never placed in an expression), and is the only job that mints the App
+token. A caller changes nothing: the secrets and permissions it passes today
+still work, and this workflow no longer uses the `id-token: write` a caller
+grants.
 
 Who posted the status is part of the contract. `actions/merge-gate` counts
 `review / verdict` only when its creator is the org App (`<app-slug>[bot]`, read

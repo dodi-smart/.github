@@ -155,6 +155,14 @@ run "write without an id looks it up"      0 updated 0 "$CS" BODY_FILE="$TMP/bod
 if [ -s "$TMP/lists" ]; then printf '  ok   %-46s\n' "no id: the comments are listed"; pass=$((pass + 1))
 else printf '  FAIL %-46s\n' "no id: the comments are listed"; fail=$((fail + 1)); fi
 
+printf 'keep\n<!-- dodi-sticky: other -->\nkeep too\n' > "$TMP/marked.md"; : > "$TMP/patches"
+run "a marker line in the body"            0 updated 0 "$CS" BODY_FILE="$TMP/marked.md" ID=55 PATCHES="$TMP/patches"
+if grep -q 'keep too' "$TMP/patches" && [ "$(grep -o 'dodi-sticky' "$TMP/patches" | wc -l | tr -d ' ')" = 1 ]; then
+  printf '  ok   %-46s\n' "is dropped, and only this key's marker is posted"; pass=$((pass + 1))
+else
+  printf '  FAIL %-46s\n' "is dropped, and only this key's marker is posted"; fail=$((fail + 1))
+fi
+
 echo
 echo "pass=$pass fail=$fail"
 [ "$fail" -eq 0 ]

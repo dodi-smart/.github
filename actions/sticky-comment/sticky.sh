@@ -84,7 +84,9 @@ if [ "$delete" != "true" ]; then
     echo "::error::sticky-comment: $BODY_FILE is empty. Refusing to post a blank comment."
     exit 1
   fi
-  body="$(printf '%s\n\n%s\n' "$(marker "$KEY")" "$(cat "$BODY_FILE")")"
+  # A marker line in the body would let this comment pass for another key's.
+  # The body is often an agent's text, so it is dropped rather than trusted.
+  body="$(printf '%s\n\n%s\n' "$(marker "$KEY")" "$(grep -v '<!-- *dodi-sticky:' "$BODY_FILE" || :)")"
 fi
 
 # ID is the comment a READ in the same job already found: no second lookup.

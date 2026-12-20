@@ -113,6 +113,7 @@ jobs:
       author-bot: ${{ steps.level.outputs.author-bot }}  # a trusted bot author, for allowed-bots
       ci:      ${{ steps.ci.outputs.summary }}
       runner:  ${{ steps.pick.outputs.runner }}
+      since:   ${{ steps.since.outputs.at }}
     steps:
       - uses: dodi-smart/.github/actions/runner-report@v1
         with:
@@ -280,6 +281,16 @@ jobs:
           weight:             ${{ inputs.runner-weight }}
           labels:             ${{ inputs.runner-labels }}
 
+      # Stamped before the agent starts, so the inline count in `publish` asks
+      # "did THIS run post" rather than "has anything ever posted". Here and not
+      # in the agent's job, whose outputs the agent can write.
+      - id: since
+        if: steps.level.outputs.proceed == 'true'
+        run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+  # The agent's job: no App key, no App token, no `id-token: write` (AGENTS.md
+  # has why). It reaches GitHub only through this job's GITHUB_TOKEN, and its
+  # review leaves as files in an artifact for `publish` to post.
   review:
     needs: [gate]
     if: needs.gate.outputs.proceed == 'true'
@@ -287,10 +298,16 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
-      pull-requests: write
+      pull-requests: write   # the plugin's inline comments, posted by the agent
       issues: read
-      id-token: write
-      actions: read
+      actions: read          # failing CI logs, for the diagnosis
+    # Every value here comes from a job the agent could tamper with, so
+    # `publish` reads them as text and decides nothing on them alone.
+    outputs:
+      agent:          ${{ steps.agent.outcome }}
+      ran:            ${{ steps.agent.outputs.execution-file != '' }}
+      why:            ${{ steps.agent.outputs.why }}
+      recovered:      ${{ steps.handoff.outputs.recovered }}
     steps:
       - uses: dodi-smart/.github/actions/runner-report@v1
         with:
@@ -314,11 +331,6 @@ jobs:
           # shellcheck disable=SC2086
           git log --no-walk --format='%H %s%n%(trailers)' $SCOPE > "$RUNNER_TEMP/scoped.log"
 
-      # Stamped before the agent, so the inline count below asks "did THIS run
-      # post" rather than "has anything ever posted".
-      - id: since
-        run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-
       # Opus: judging whether a change is correct is the expensive half of this
       # job.
       #
@@ -329,7 +341,7 @@ jobs:
       # them being gone.
       #
       # The SUMMARY does not come from the agent's own posting. The agent writes a
-      # file and a later step posts it, the same contract deps-verify uses. The
+      # file and the publish job posts it, the same contract deps-verify uses. The
       # plugin is written to be silent, and it is right to be: its step 1 stops the
       # whole run when it judges a pull request not worth reviewing, and a run that
       # stops there posts nothing at all. Telling it in the system prompt to always
@@ -410,6 +422,8 @@ jobs:
                 Do not post comments, approve, merge or push.
         with:
           oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # This job's GITHUB_TOKEN, so the job needs no `id-token: write`.
+          agent-github-token: ${{ github.token }}
           stage:   review
           signals: ${{ needs.gate.outputs.mode }} ${{ needs.gate.outputs.elevated == 'true' && 'elevated' || '' }}
           model-pin: ${{ vars.AGENT_MODEL_PIN }}
@@ -449,25 +463,123 @@ jobs:
             A comment you left on this pull request earlier is not a reason to stop, and neither is the diff looking small or obviously correct. Somebody asked for this run by hand. Review it again, and always report the outcome, including when the outcome is that you found nothing.
 
 
+      # The fallback lives here, beside the transcript, so the transcript never
+      # leaves this job: it holds what the agent read, its env included. The
+      # agent finished (run-agent handed back an execution file) but never wrote
+      # the verdict file. Its final message is still in that file as the
+      # `result` entry, and it is the same verdict the prompt asked for, so
+      # recover it rather than post "wrote no review" and fail a pass that did
+      # the work. Recovery is labelled, so a reader can tell it from the
+      # intended path.
+      - id: handoff
+        name: Hand the review to the publish job
+        if: always() && steps.agent.outcome != 'cancelled'
+        env:
+          RAN: ${{ steps.agent.outputs.execution-file }}
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/agent-out/review-body.md"
+          recovered=false
+          if [ ! -s "$body" ] && [ -n "$RAN" ] && [ -s "$RAN" ]; then
+            if jq -r '[.[] | select(.type == "result")] | last | .result // empty' "$RAN" > "$RUNNER_TEMP/recovered.md" 2>/dev/null \
+               && [ -s "$RUNNER_TEMP/recovered.md" ]; then
+              mkdir -p "$(dirname "$body")"
+              {
+                echo "_Recovered from the agent's final message: it did not write its verdict file. Same content, different path._"
+                echo
+                cat "$RUNNER_TEMP/recovered.md"
+              } > "$body"
+              recovered=true
+            fi
+          fi
+          echo "recovered=$recovered" >> "$GITHUB_OUTPUT"
+
+      # The two files the prompt names and nothing else from the directory.
+      # Missing ones are fine: `publish` reports a missing review as one.
+      - if: always() && steps.handoff.outcome == 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: review-agent-output
+          path: |
+            ${{ runner.temp }}/agent-out/review-body.md
+            ${{ runner.temp }}/agent-out/review-verdict.json
+          if-no-files-found: ignore
+          retention-days: 1
+          overwrite: true   # a re-run of this job uploads again
+
+  # Posts what the agent's job produced, with no agent and no checkout: it runs
+  # only this repository's steps, so it is the job that may hold the App key.
+  # Everything it reads from `review` (the artifact and the job outputs) is
+  # untrusted text: size-capped, parsed with jq, passed through env, and never
+  # placed inside an expression or a shell command. What it posts on is the
+  # event's head commit, never a value the agent handed over.
+  publish:
+    needs: [gate, review]
+    if: >-
+      always()
+      && needs.gate.outputs.proceed == 'true'
+      && needs.review.result != 'skipped'
+      && needs.review.result != 'cancelled'
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write   # the sticky comment, the inline count and the request label
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+
+      # Into agent-out, the same path the agent wrote, so every reader below
+      # names the file the prompt names. No artifact at all reads as a review
+      # the agent never wrote.
+      - id: download
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: review-agent-output
+          path: ${{ runner.temp }}/agent-out
+
+      # Regular files only, capped so a runaway file cannot fail the post.
+      - id: intake
+        name: Check the agent's files
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/agent-out/review-body.md" verdict="$RUNNER_TEMP/agent-out/review-verdict.json"
+          for f in "$body" "$verdict"; do
+            if [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then
+              echo "::warning title=Agent file refused::$(basename "$f") is not a regular file, so it is ignored."
+              rm -rf "$f"
+            fi
+          done
+          if [ -f "$body" ]; then
+            n=$(wc -c < "$body")
+            if [ "$n" -gt 60000 ]; then
+              echo "**The review was too long to post** ($n bytes; the limit is 60000). The agent was asked for 200 words." > "$body"
+              echo "::warning title=Review too long::review-body.md was $n bytes and was replaced by a note."
+            fi
+          fi
+          if [ -f "$verdict" ] && [ "$(wc -c < "$verdict")" -gt 65536 ]; then
+            echo "::warning title=Verdict too long::review-verdict.json was over 64 KiB and is read as missing."
+            rm -f "$verdict"
+          fi
+
       # How many inline comments this pass left, for the verdict to mention. It
       # gates nothing: the verdict below is what makes this job pass or fail.
       #
-      # Counted by type, not by login. Matching a login containing "claude" was
-      # wrong even while it worked. claude-code-action posts inline comments
-      # under whichever app minted its token, and this workflow already declares
-      # GH_APP_CLIENT_ID and GH_APP_PRIVATE_KEY. The day someone wires those
-      # through, every comment arrives from the org's own app, whose login has no
-      # "claude" in it, and every review would report zero.
+      # Counted by type, not by login: the login is whichever token the agent
+      # posted with (github-actions[bot] now), and a login match breaks when
+      # that token changes.
       #
       # `.user.type == "Bot"` is safe on THIS endpoint: it returns review
       # comments anchored to diff lines, and nothing else writes those during a
       # run. Coverage and lint reporters comment on the issue endpoint instead.
       - id: posted
+        if: needs.review.outputs.agent == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO:     ${{ github.repository }}
           PR:       ${{ github.event.pull_request.number }}
-          SINCE:    ${{ steps.since.outputs.at }}
+          SINCE:    ${{ needs.gate.outputs.since }}
         run: |
           set -euo pipefail
           # Piped through jq rather than `gh api --jq`, which takes no --arg.
@@ -488,44 +600,28 @@ jobs:
       # still builds a verdict saying so and the sticky comment still posts it,
       # because a broken pass has to be readable from the pull request rather
       # than only from the run log. The step after the posting is what fails.
+      # Only after an agent step that succeeded: a failed agent leaves the run
+      # red and the status below says changes.
       - id: verdict
         name: Build the verdict
+        if: needs.review.outputs.agent == 'success'
         env:
-          LEVEL:  ${{ needs.gate.outputs.level }}
-          REASON: ${{ needs.gate.outputs.reason }}
-          SHA:    ${{ github.event.pull_request.head.sha }}
-          INLINE: ${{ steps.posted.outputs.inline }}
-          RAN:    ${{ steps.agent.outputs.execution-file }}
-          RUN:    ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LEVEL:     ${{ needs.gate.outputs.level }}
+          REASON:    ${{ needs.gate.outputs.reason }}
+          SHA:       ${{ github.event.pull_request.head.sha }}
+          INLINE:    ${{ steps.posted.outputs.inline }}
+          RAN:       ${{ needs.review.outputs.ran }}
+          RECOVERED: ${{ needs.review.outputs.recovered }}
+          RUN:       ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           body="$RUNNER_TEMP/agent-out/review-body.md"
-
-          # Fallback: the agent finished (run-agent handed back an execution
-          # file) but never wrote the verdict file. Its final message is still
-          # in that file as the `result` entry, and it is the same verdict the
-          # prompt asked for, so recover it rather than post "wrote no review"
-          # and fail a pass that did the work. Recovery is labelled, so a
-          # reader can tell it from the intended path.
-          recovered=false
-          if [ ! -s "$body" ] && [ -n "$RAN" ] && [ -s "$RAN" ]; then
-            if jq -r '[.[] | select(.type == "result")] | last | .result // empty' "$RAN" > "$body.recovered" 2>/dev/null \
-               && [ -s "$body.recovered" ]; then
-              {
-                echo "_Recovered from the agent's final message: it did not write its verdict file. Same content, different path._"
-                echo
-                cat "$body.recovered"
-              } > "$body"
-              recovered=true
-            fi
-          fi
-
           {
             echo "### Agent review"
             echo
             if [ -s "$body" ]; then
               cat "$body"
-            elif [ -z "$RAN" ]; then
+            elif [ "$RAN" != true ]; then
               echo "**The agent never ran.** claude-code-action skipped itself and reported success."
               echo
               echo "It does that when a pull request changes any workflow file, because it requires the file to match the default branch byte for byte. That is a real security control, not a fault in this pull request, and nothing can be reviewed until the change lands on the default branch."
@@ -546,11 +642,11 @@ jobs:
 
           [ -s "$body" ] && wrote=true || wrote=false
           echo "wrote=$wrote" >> "$GITHUB_OUTPUT"
-          echo "recovered=$recovered" >> "$GITHUB_OUTPUT"
-          [ "$recovered" = "true" ] && echo "::warning title=Verdict recovered from the agent's final message::The agent did not write review-body.md; its final message was posted instead. Check that the prompt still asks for the file."
+          [ "$RECOVERED" = "true" ] && echo "::warning title=Verdict recovered from the agent's final message::The agent did not write review-body.md; its final message was posted instead. Check that the prompt still asks for the file."
           cat "$RUNNER_TEMP/review-verdict.md"
 
-      - uses: dodi-smart/.github/actions/sticky-comment@v1
+      - if: steps.verdict.outcome == 'success'
+        uses: dodi-smart/.github/actions/sticky-comment@v1
         with:
           key:       pr-review
           number:    ${{ github.event.pull_request.number }}
@@ -562,13 +658,13 @@ jobs:
       # reason as its one blocking entry. Fail closed, because a consumer merges
       # on `approve`.
       - id: decide
-        if: always() && steps.agent.outcome != 'cancelled'
+        if: always() && steps.intake.outcome == 'success'
         env:
           RAW:   ${{ runner.temp }}/agent-out/review-verdict.json
           OUT:   ${{ runner.temp }}/review-verdict/review-verdict.json
           SHA:   ${{ github.event.pull_request.head.sha }}
           MODE:  ${{ needs.gate.outputs.mode }}
-          WHY:   ${{ steps.agent.outputs.why }}
+          WHY:   ${{ needs.review.outputs.why }}
         run: |
           set -euo pipefail
           mkdir -p "$(dirname "$OUT")"
@@ -643,14 +739,14 @@ jobs:
       # review is silent on purpose and looks identical to one whose posting is
       # broken. The file removes the guesswork.
       - name: The review reached the pull request
-        if: steps.verdict.outputs.wrote != 'true'
+        if: steps.verdict.outcome == 'success' && steps.verdict.outputs.wrote != 'true'
         env:
-          RAN: ${{ steps.agent.outputs.execution-file }}
+          RAN: ${{ needs.review.outputs.ran }}
         run: |
-          if [ -z "$RAN" ]; then
+          if [ "$RAN" != true ]; then
             echo "::error title=The agent never ran::claude-code-action skipped itself and reported success. It does that when a pull request changes a workflow file, which must match the default branch byte for byte. Nothing here can be reviewed until the change lands on the default branch."
           else
-            echo "::error title=The agent wrote no review::The agent ran but left ${RUNNER_TEMP}/agent-out/review-body.md missing or empty. The prompt asks for that file on every path, including when the agent decides the pull request needs no review. Check that the prompt still asks for it and that it still names the same path the verdict step reads."
+            echo "::error title=The agent wrote no review::The agent ran but left review-body.md missing or empty. The prompt asks for that file on every path, including when the agent decides the pull request needs no review. Check that the prompt still asks for it and that it still names the same path the verdict step reads."
           fi
           exit 1
 
@@ -665,17 +761,17 @@ jobs:
           number: ${{ github.event.pull_request.number }}
           label:  agent:review
 
-  # Clears `agent:review` on every labelled run the `review` job did not finish:
-  # a gate refusal (agent:no-touch included), a gate job skipped by its `if:`,
-  # or a cancel. The gate stays read-only; this job holds the one write.
+  # Clears `agent:review` on every labelled run the `publish` job did not
+  # finish: a gate refusal (agent:no-touch included), a gate job skipped by its
+  # `if:`, or a cancel. The gate stays read-only; this job holds the one write.
   release:
-    needs: [gate, review]
+    needs: [gate, publish]
     if: >-
       always()
       && github.event.action == 'labeled'
       && github.event.label.name == 'agent:review'
-      && needs.review.result != 'success'
-      && needs.review.result != 'failure'
+      && needs.publish.result != 'success'
+      && needs.publish.result != 'failure'
     runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
     timeout-minutes: 5
     permissions:

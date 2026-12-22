@@ -89,6 +89,11 @@
     // The hk binary and the hk.pkl schema version move in one PR.
     { "matchPackageNames": ["jdx/hk", "aqua:jdx/hk"], "groupName": "hk" },
 
+    // jactionlint 3.x is arbitre: that release holds a binary of the new name, so a bump
+    // under the old one breaks the hk step. A repo moves by changing the pin instead.
+    // Remove this once no repo pins jactionlint.
+    { "matchPackageNames": ["jdx/jactionlint", "github:jdx/jactionlint"], "allowedVersions": "<3" },
+
     // Keep Actions on readable version tags. best-practices pins digests, which
     // turns every workflow into a wall of SHAs and makes review harder for a
     // threat this org is not defending against.

@@ -122,7 +122,7 @@ jobs:
           selector: ${{ needs.gate.outputs.runner }}
 
       # Credentials persist on purpose: the action runs `git fetch` from this checkout before the agent starts.
-      # jactionlint ignore=artipacked
+      # arbitre ignore=artipacked
       - uses: actions/checkout@v7
         with: { fetch-depth: 1 }
 

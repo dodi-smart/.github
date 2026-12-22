@@ -1,17 +1,19 @@
 // One definition of this repo's lint, used by the git hooks, `hk check`
 // locally and `hk check --all` in self-test.
-amends "package://github.com/jdx/hk/releases/download/v2.15.0/hk@2.15.0#/Config.pkl"
-import "package://github.com/jdx/hk/releases/download/v2.15.0/hk@2.15.0#/Builtins.pkl"
+amends "package://github.com/jdx/hk/releases/download/v2.18.0/hk@2.18.0#/Config.pkl"
+import "package://github.com/jdx/hk/releases/download/v2.18.0/hk@2.18.0#/Builtins.pkl"
 
 local linters = new Mapping<String, Step> {
   // One linter for workflow correctness and security, configured in
-  // .github/jactionlint.yaml. The builtin only globs workflows, so the
+  // .github/arbitre.yaml. The builtin does not glob actions/, so the
   // composite actions are added. Offline by default, so a check that asks
-  // GitHub about a ref cannot flake. No fix command: a hook must not rewrite
-  // workflow permissions on its own.
-  ["jactionlint"] = (Builtins.jactionlint) {
+  // GitHub about a ref cannot flake. No fix command and no check_diff: hk applies
+  // the patch check_diff prints even without a fix command, and a hook must not
+  // rewrite workflow permissions on its own.
+  ["arbitre"] = (Builtins.arbitre) {
     glob = List(".github/workflows/*.yml", "actions/*/action.yml")
     fix = null
+    check_diff = null
   }
   ["shellcheck"] = Builtins.shellcheck
   ["typos"] = Builtins.typos

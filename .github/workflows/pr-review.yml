@@ -89,7 +89,7 @@ jobs:
     # The sender test is the point: it asks who applied the label, which on a
     # labeled event is the labeler. Labelling needs write access, and the
     # gate's `level` step tests the same sender again.
-    # jactionlint ignore=bot-conditions
+    # arbitre ignore=bot-conditions
     if: >-
       github.event.pull_request.draft != true
       && (github.event.action != 'labeled' || github.event.label.name == 'agent:review')
@@ -315,7 +315,7 @@ jobs:
 
       # Credentials persist here on purpose: the review agent works in this
       # checkout and may fetch from it.
-      # jactionlint ignore=artipacked
+      # arbitre ignore=artipacked
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0

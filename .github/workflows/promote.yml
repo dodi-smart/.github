@@ -59,7 +59,7 @@ jobs:
     steps:
       # Full history and every tag, or the script cannot see the releases.
       # The script pushes the tag with these credentials unless the App token below replaces them.
-      # jactionlint ignore=artipacked
+      # arbitre ignore=artipacked
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -81,7 +81,7 @@ jobs:
       # Not narrowed with permission-*: the push must satisfy the same rulesets the release does.
       - id: app-token
         if: steps.have-app.outputs.yes == 'true'
-        # jactionlint ignore=github-app
+        # arbitre ignore=github-app
         uses: actions/create-github-app-token@v3
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}

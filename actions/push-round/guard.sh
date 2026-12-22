@@ -76,7 +76,7 @@ SNAP_RE='(^|/)__snapshots__/|\.snap$|(^|/)__screenshots__/|-snapshots/'
 # A gate file: what decides whether a round is green, or who must look.
 GATE_RE=$(printf '%s|' \
   '(^|/)\.github/(workflows|actions)/' \
-  '(^|/)\.github/j?actionlint\.ya?ml$' \
+  '(^|/)\.github/(arbitre|j?actionlint)\.ya?ml$' \
   '(^|/)merge-gate/' \
   '(^|/)CODEOWNERS$' \
   '(^|/)\.factory/' \

@@ -63,7 +63,7 @@ jobs:
       # Full history, or the commit analyser cannot see what changed since the
       # last tag and every run looks like the first one.
       # semantic-release pushes the changelog commit and the tags with these credentials.
-      # jactionlint ignore=artipacked
+      # arbitre ignore=artipacked
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -100,7 +100,7 @@ jobs:
       # Not narrowed with permission-*: the push must satisfy the same rulesets the release does.
       - id: app-token
         if: steps.have-app.outputs.yes == 'true'
-        # jactionlint ignore=github-app
+        # arbitre ignore=github-app
         uses: actions/create-github-app-token@v3
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}

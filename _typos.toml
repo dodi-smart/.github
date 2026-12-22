@@ -7,3 +7,5 @@ extend-exclude = ["CHANGELOG.md"]
 # Jasmine's and Mocha's excluded suite, which push-round's guard refuses.
 [default.extend-words]
 xdescribe = "xdescribe"
+# The workflow linter hk runs. typos suggests "arbiter".
+arbitre = "arbitre"

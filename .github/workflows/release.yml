@@ -163,7 +163,7 @@ jobs:
       # Not narrowed with permission-*: the push must satisfy the org rulesets the App bypasses.
       - id: app-token
         if: steps.have-app.outputs.yes == 'true'
-        # jactionlint ignore=github-app
+        # arbitre ignore=github-app
         uses: actions/create-github-app-token@v3
         with:
           client-id:    ${{ secrets.GH_APP_CLIENT_ID }}
@@ -173,7 +173,7 @@ jobs:
 
       # The release commit, the tags and the backmerge push with this checkout's
       # credentials, so they persist.
-      # jactionlint ignore=artipacked
+      # arbitre ignore=artipacked
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0

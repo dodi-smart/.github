@@ -86,7 +86,7 @@ runs:
       if: inputs.client-id != ''
       continue-on-error: ${{ steps.perms.outputs.members != '' }}
       # Unnarrowed when `permissions` is empty, on purpose: see the input.
-      # jactionlint ignore=github-app
+      # arbitre ignore=github-app
       uses: actions/create-github-app-token@v3
       with:
         client-id:    ${{ inputs.client-id }}
@@ -103,7 +103,7 @@ runs:
 
     - id: retry
       if: steps.mint.outcome == 'failure'
-      # jactionlint ignore=github-app
+      # arbitre ignore=github-app
       uses: actions/create-github-app-token@v3
       with:
         client-id:    ${{ inputs.client-id }}

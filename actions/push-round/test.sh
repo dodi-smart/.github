@@ -324,11 +324,13 @@ expect "guard: and from no other rule" \
 # A consuming repo copies the three path rules and pins them to this hash
 # too. A rule change here fails this line: update that copy, its fixture
 # (guard.sh --rules) and both hashes in the same change.
-GUARD_RULES_SHA256=01e038b7429b0842fd06092ed2b8b9462b5e1e71d136c45432470ee5cdc3473b
+GUARD_RULES_SHA256=fb675e12ac3791cdc325515148b8fb33f754dd3a1e8d305ab7a2a8b992a2303e
 expect "guard: --rules prints the three path rules a consuming repo pins by hash" \
   test "$("$GUARD" --rules | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)" = "$GUARD_RULES_SHA256"
 expect "guard: --paths judges gate files alone" \
   test "$(printf 'src/a.ts\n.github/workflows/ci.yml\n' | "$GUARD" --paths)" = '.github/workflows/ci.yml: touches a gate file'
+expect "guard: the workflow linter's config is a gate file under each name it has had" \
+  test "$(printf '.github/%s\n' arbitre.yaml jactionlint.yaml actionlint.yml | "$GUARD" --paths | grep -c 'touches a gate file')" = 3
 expect "guard: --kinds --paths prints kind, path and wording, tab-separated" \
   test "$(printf 'src/a.ts\n.github/workflows/ci.yml\n' | "$GUARD" --kinds --paths)" = $'touches_gate_file\t.github/workflows/ci.yml\ttouches a gate file'
 

@@ -115,7 +115,7 @@ jobs:
           echo "every shipped curl retries or is time-limited"
 
       # A composite action only warns on an input it does not declare, and
-      # jactionlint cannot resolve these refs offline, so a dead or misspelled
+      # arbitre cannot resolve these refs offline, so a dead or misspelled
       # input (or a credential handed to an action that takes none) goes unseen.
       - name: Every call to this repo's actions passes only declared inputs
         run: |
@@ -1599,7 +1599,7 @@ jobs:
           PY
 
       # This workflow runs the caller's own code, so no job holds a write token
-      # it does not use. jactionlint covers checkouts and script expressions.
+      # it does not use. arbitre covers checkouts and script expressions.
       - name: pr-checks keeps a read-only token and clones nothing to list files
         run: |
           set -euo pipefail
@@ -2993,9 +2993,9 @@ jobs:
           print('the staging guard never blocks a deploy, and the request label wakes without waiting and clears itself')
           STAGING
 
-      # shellcheck, jactionlint, typos and the whitespace checks all run
+      # shellcheck, arbitre, typos and the whitespace checks all run
       # from hk.pkl, the same definition the local git hooks use. mise.toml
-      # pins every tool, and Renovate bumps the pins. .github/jactionlint.yaml
+      # pins every tool, and Renovate bumps the pins. .github/arbitre.yaml
       # holds the linter's policy, with the reason for each exception.
       # Through actions/hk-check, the step pr-checks' `hk: true` runs, so every
       # pull request here runs it for real: mise, `hk check --all --sarif`, the

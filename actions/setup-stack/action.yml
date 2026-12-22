@@ -278,7 +278,7 @@ runs:
       # exports its .env into every job, so it is not an input of this step.
       # The values written to GITHUB_ENV are cache paths under RUNNER_TEMP or under
       # the runner's own RUNNER_PERSISTENT_CACHE, never workflow input.
-      # jactionlint ignore=github-env
+      # arbitre ignore=github-env
       run: |
         set -euo pipefail
         case "$STACK" in
@@ -623,7 +623,7 @@ runs:
         ACTIONS_CACHE: ${{ steps.resolve.outputs.cache_enabled }}
         CACHE_DIR: ${{ steps.resolve.outputs.cache_dir }}
       # A path under HOME or the runner's cache dir and a size literal, never workflow input.
-      # jactionlint ignore=github-env
+      # arbitre ignore=github-env
       run: |
         if [ "$ACTIONS_CACHE" = true ]; then
           dir="${MBX_CACHE_DIR:-$HOME/.cache/mbx}"
@@ -666,7 +666,7 @@ runs:
         DESTINATION: ${{ inputs.xcode-destination }}
         ACTION_PATH: ${{ github.action_path }}
       # The value written to GITHUB_ENV is one line; the script refuses any other.
-      # jactionlint ignore=github-env
+      # arbitre ignore=github-env
       run: '"$ACTION_PATH/xcode-destination.sh" "$DESTINATION"'
 
     # The caller's step environment, parsed once so every command step is a

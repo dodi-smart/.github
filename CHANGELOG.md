@@ -1,3 +1,9 @@
+## [1.68.3](https://github.com/dodi-smart/.github/compare/v1.68.2...v1.68.3) (2026-12-22)
+
+### ⬆️ Dependencies
+
+* **deps:** update gradle to v9.9.4 ([#299](https://github.com/dodi-smart/.github/issues/299)) ([1e275cc](https://github.com/dodi-smart/.github/commit/1e275cc2efdb56709db18f88fbc2fd5dcce83ee2))
+
 ## [1.68.2](https://github.com/dodi-smart/.github/compare/v1.68.1...v1.68.2) (2026-12-20)
 
 ### 🐛 Bug Fixes

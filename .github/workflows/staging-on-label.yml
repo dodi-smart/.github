@@ -33,14 +33,14 @@ jobs:
       pull-requests: write
     steps:
       # No token: the job holds no `actions: read`, so the report names the runner without asking the jobs API.
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.68.4
         with:
           selector: light
           token: ""
 
       # agent:no-touch first, as in every workflow that acts on a request label.
       - id: gate
-        uses: dodi-smart/.github/actions/agent-gate@v1
+        uses: dodi-smart/.github/actions/agent-gate@pinned/v1.68.4
         with:
           labels:        ${{ toJson(github.event.pull_request.labels.*.name) }}
           event-name:    ${{ github.event_name }}
@@ -56,7 +56,7 @@ jobs:
       # caller names the host.
       - id: wake
         if: steps.gate.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/staging-wake@v1
+        uses: dodi-smart/.github/actions/staging-wake@pinned/v1.68.4
         with:
           product: ${{ inputs.product }}
           hours: ${{ inputs.hours }}
@@ -89,7 +89,7 @@ jobs:
             fi
           } > "$RUNNER_TEMP/staging-comment.md"
 
-      - uses: dodi-smart/.github/actions/sticky-comment@v1
+      - uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.68.4
         if: ${{ !cancelled() && steps.gate.outputs.proceed == 'true' }}
         with:
           key: staging-wake
@@ -100,7 +100,7 @@ jobs:
       # The comment keeps until when staging is held.
       - name: Clear the request label
         if: always()
-        uses: dodi-smart/.github/actions/clear-request-label@v1
+        uses: dodi-smart/.github/actions/clear-request-label@pinned/v1.68.4
         with:
           number: ${{ github.event.pull_request.number }}
           label:  agent:staging

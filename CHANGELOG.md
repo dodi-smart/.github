@@ -1,3 +1,9 @@
+## [1.68.4](https://github.com/dodi-smart/.github/compare/v1.68.3...v1.68.4) (2026-12-22)
+
+### 🐛 Bug Fixes
+
+* **push-round:** guard the arbitre config, and lint with arbitre 3.1.0 ([#301](https://github.com/dodi-smart/.github/issues/301)) ([d5d3508](https://github.com/dodi-smart/.github/commit/d5d35082fdde44102fe34c8677869bb06c15de0e))
+
 ## [1.68.3](https://github.com/dodi-smart/.github/compare/v1.68.2...v1.68.3) (2026-12-22)
 
 ### ⬆️ Dependencies

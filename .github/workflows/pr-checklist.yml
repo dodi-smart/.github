@@ -120,12 +120,12 @@ jobs:
       result:   ${{ steps.result.outputs.result }}
       complete: ${{ steps.result.outputs.complete }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.68.3
         with:
           selector: light
 
       - id: gate
-        uses: dodi-smart/.github/actions/agent-gate@v1
+        uses: dodi-smart/.github/actions/agent-gate@pinned/v1.68.3
         with:
           labels:       ${{ env.PR_LABELS }}
           event-name:   ${{ github.event_name }}
@@ -139,7 +139,7 @@ jobs:
       # can edit.
       - id: level
         if: steps.gate.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/pr-level@v1
+        uses: dodi-smart/.github/actions/pr-level@pinned/v1.68.3
         with:
           sensitive-paths: ${{ inputs.sensitive-paths }}
           small-lines:     ${{ inputs.small-lines }}
@@ -152,7 +152,7 @@ jobs:
       # App not granted Members yet still gets a token (`members` is "false").
       - id: app
         if: steps.level.outcome == 'success'
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.68.3
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -166,7 +166,7 @@ jobs:
       # The read runs on this job's token; only the App's slug is needed.
       - id: existing
         if: steps.app.outputs.token != ''
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.68.3
         with:
           key:    ${{ env.CHECKLIST_KEY }}
           read:   'true'
@@ -175,7 +175,7 @@ jobs:
 
       - id: checklist
         if: steps.app.outputs.token != ''
-        uses: dodi-smart/.github/actions/task-list@v1
+        uses: dodi-smart/.github/actions/task-list@pinned/v1.68.3
         with:
           command:         checklist
           level:           ${{ steps.level.outputs.level }}
@@ -198,7 +198,7 @@ jobs:
           token:           ${{ steps.app.outputs.token }}
 
       - if: steps.checklist.outputs.changed == 'true'
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.68.3
         with:
           key:       ${{ env.CHECKLIST_KEY }}
           id:        ${{ steps.existing.outputs.id }}

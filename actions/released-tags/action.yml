@@ -1,0 +1,31 @@
+# Which version tags did this release run cut? The rules are in released.sh.
+name: Released tags
+description: Report the version tags a release run cut, by comparing the tags before and after it, a re-run included.
+
+inputs:
+  before:
+    description: 'File with the output of `git tag --list | sort`, taken before the release'
+    required: true
+  token:
+    description: 'Token with contents: write, to publish the GitHub release an earlier attempt tagged and did not reach'
+    default: ''
+
+outputs:
+  released: { description: '"true" when at least one version tag was cut', value: '${{ steps.tags.outputs.released }}' }
+  version:  { description: 'The newest version, without a v prefix', value: '${{ steps.tags.outputs.version }}' }
+  tag:      { description: 'The newest tag', value: '${{ steps.tags.outputs.tag }}' }
+  tags:     { description: 'JSON array of every tag cut', value: '${{ steps.tags.outputs.tags }}' }
+
+runs:
+  using: composite
+  steps:
+    - id: tags
+      shell: bash
+      env:
+        BEFORE: ${{ inputs.before }}
+        REPO: ${{ github.repository }}
+        GH_TOKEN: ${{ inputs.token }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+        BRANCH: ${{ github.ref_type == 'branch' && github.ref_name || '' }}
+        SCRIPT: ${{ github.action_path }}/released.sh
+      run: '"$SCRIPT"'

@@ -235,10 +235,11 @@ mkdir -p "$WORK/bin"
 cat > "$WORK/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # gh api [flags] PATH [--jq EXPR]: print the canned body for PATH through jq.
-path=''; jqx='.'
+path=''; jqx='.'; paged=''
 while [ $# -gt 0 ]; do
   case "$1" in
     api) ;;
+    --input) req=$(cat); [[ "$req" = *'checkRuns('* ]] && path=graphql-suites; shift ;;
     --jq) jqx="$2"; shift ;;
     -f|-F) [ "${2%%=*}" = n ] && path="graphql-issue"
            case "$2" in
@@ -247,13 +248,34 @@ while [ $# -gt 0 ]; do
              query=*'issues(states'*)       path="graphql-issues" ;;
              query=*'pullRequests(states'*) path="graphql-prs" ;;
            esac; shift ;;
-    --paginate) ;;
+    --paginate) paged=1 ;;
     graphql) path=graphql ;;
     *) [ -z "$path" ] && path="$1" ;;
   esac
   shift
 done
 [ "$path" = graphql ] && path=graphql-issue
+# A batch of check suites by node id (CS_<id>), answered from the same files as the
+# REST reads, cut to the page sizes the query asks for. A suite or a note with no
+# file fails the whole query, as an id GitHub cannot resolve does.
+if [ "$path" = graphql-suites ]; then
+  ids=$(jq -r '.variables.ids[] | ltrimstr("CS_")' <<<"$req")
+  printf '%s\n' "graphql-suites $(tr '\n' ' ' <<<"$ids")" >> "$STUB_API/.calls"
+  if [ -f "$STUB_API/graphql-suites" ]; then cat "$STUB_API/graphql-suites"; exit 0; fi
+  read -r jobs notes < <(jq -r '.query | [capture("checkRuns\\(first:(?<n>[0-9]+), filterBy:\\{checkType:LATEST\\}").n,
+    capture("annotations\\(first:(?<n>[0-9]+)").n] | @tsv' <<<"$req")
+  [ -n "$notes" ] && [ "$(wc -w <<<"$ids")" -le 100 ] || exit 1
+  # shellcheck disable=SC2046  # ids are numbers
+  runs=$(jq -c '[input_filename, .]' $(printf "$STUB_API/_repos_o_r_check-suites_%s_check-runs\n" $ids)) || exit 1
+  noted=$(jq -r --argjson n "$jobs" '.[1].check_runs[:$n][] | select(.output.annotations_count > 0) | .id' <<<"$runs")
+  # shellcheck disable=SC2046
+  anns=$([ -z "$noted" ] || jq -c '[input_filename, .]' $(printf "$STUB_API/_repos_o_r_check-runs_%s_annotations\n" $noted)) || exit 1
+  jq -c -n --argjson j "$jobs" --argjson n "$notes" --slurpfile r <(printf '%s' "$runs") --slurpfile a <(printf '%s' "$anns") '
+    ($a | map({key: (.[0] | capture("check-runs_(?<i>[0-9]+)_").i), value: .[1]}) | from_entries) as $by
+    | {data: {nodes: [$r[] | (.[0] | capture("check-suites_(?<i>[0-9]+)_").i | tonumber) as $id | .[1].check_runs | {databaseId: $id, checkRuns: {pageInfo: {hasNextPage: (length > $j)},
+        nodes: [.[:$j][] | ($by[.id | tostring] // []) | {annotations: {pageInfo: {hasNextPage: (length > $n)}, nodes: .[:$n]}}]}}]}}'
+  exit
+fi
 printf '%s\n' "$path" >> "$STUB_API/.calls" 2>/dev/null || true
 printf '%s %s\n' "$path" "${GH_TOKEN:-}" >> "$STUB_API/.tokens" 2>/dev/null || true
 key=$(printf '%s' "${path%%\?*}" | tr '/' '_')
@@ -266,6 +288,10 @@ if [ -f "$f.1" ]; then
   f="$f.$n"
 fi
 [ -f "$f" ] || exit 1
+# A list of runs costs a call for each 100, so the calls after the first are logged too.
+if [ -n "$paged" ] && [[ "$path" = */runs\?* ]]; then
+  for ((n = $(jq '.workflow_runs | length' "$f"); n > 100; n -= 100)); do printf '%s\n' "$path" >> "$STUB_API/.calls"; done
+fi
 # A `labels=` query keeps the items carrying that label, as GitHub does.
 label=$(printf '%s' "$path" | grep -oE '[?&]labels=[^&]*' | sed 's/^.labels=//' || true)
 if [ -n "$label" ]; then
@@ -349,7 +375,7 @@ expect "red after 3 rounds gives up"          test "$(decide)" = give-up
 # can hold the issue's (issue=1) and its PR's (pr=5). Unpriced runs add nothing.
 run() {  # run SUITE WORKFLOW CONCLUSION EVENT BRANCH TITLE CREATED
   jq -nc --argjson s "$1" --arg w "$2" --arg c "$3" --arg e "$4" --arg b "$5" --arg t "$6" --arg at "$7" \
-    '{check_suite_id: $s, conclusion: $c, event: $e, head_branch: $b, display_title: $t, created_at: $at,
+    '{check_suite_id: $s, check_suite_node_id: "CS_\($s)", conclusion: $c, event: $e, head_branch: $b, display_title: $t, created_at: $at,
       referenced_workflows: [{path: "dodi-smart/.github/.github/workflows/\($w).yml@refs/tags/v1"}]}'
 }
 runs() { api "/repos/o/r/actions/workflows/$1/runs" "{\"workflow_runs\":[$2]}"; }
@@ -381,14 +407,14 @@ scenario 'Autonomous Low Low' 'completed failure' '' false '["agent:iterate"]' 1
 expect "at the cost cap red checks give up, though rounds are left" test "$(COST=20 decide)" = give-up
 expect "and the breaker is the cost one"      test "$(val breaker)" = cost
 expect "only the agent workflows' runs that can hold the issue's spend are opened" \
-  test "$(grep -oE 'check-suites/[0-9]+|workflows/[0-9]+/runs\?created' "$WORK/api/.calls" | sort -u | paste -sd ' ' -)" \
-       = 'check-suites/101 check-suites/104 workflows/11/runs?created workflows/12/runs?created'
+  test "$(grep -oE 'graphql-suites .*[0-9]|check-suites/[0-9]+|workflows/[0-9]+/runs\?created' "$WORK/api/.calls" | sort -u | paste -sd ' ' -)" \
+       = 'graphql-suites 101 104 workflows/11/runs?created workflows/12/runs?created'
 expect "the reason gives the spend, the cap and the unpriced run" \
   test "$(val reason)" = 'PR Checks is red, and issue #1 has spent 20.5 USD of its 20 USD cap over 3 agent runs; 1 unpriced run is not in that sum'
 expect "under the cap the fix round runs"     test "$(COST=25 decide)" = fix-ci
 expect "and its reason still names the unpriced run" \
   test "$(val reason)" = 'PR Checks failed on abc; issue #1 has spent 20.5 USD of 25; 1 unpriced run is not in that sum'
-expect "with no cap set no spend is read"     test "$(rm -f "$WORK/api/.calls"; decide) $(grep -c 'check-suites' "$WORK/api/.calls")" = 'fix-ci 0'
+expect "with no cap set no spend is read"     test "$(rm -f "$WORK/api/.calls"; decide) $(grep -cE 'graphql-suites|check-suites' "$WORK/api/.calls")" = 'fix-ci 0'
 expect "a cap that is not a number caps nothing" test "$(COST=lots decide)" = fix-ci
 expect "and says so"                          grep -q 'max-cost-usd "lots" is not a number' "$WORK/out"
 rm "$WORK/api/_repos_o_r_check-runs_1004_annotations"
@@ -908,6 +934,55 @@ mv "$WORK/api/_repos_o_r_check-runs_3001_annotations" "$WORK/api/notes"
 CAP=3 CEIL=48 nextf
 expect "an unreadable spend holds"                                     test "$(val action): $(val reason)" = "hold: could not read this month's agent spend"
 mv "$WORK/api/notes" "$WORK/api/_repos_o_r_check-runs_3001_annotations"
+api graphql-suites '{"data":{"nodes":[null]}}'
+CAP=3 CEIL=48 nextf
+expect "so does a run the token cannot see, though the query itself succeeds" \
+  test "$(val action): $(val reason)" = "hold: could not read this month's agent spend"
+rm "$WORK/api/graphql-suites"
+
+cp "$WORK/api/_repos_o_r_actions_workflows_21_runs" "$WORK/runs.bak"
+runs 21 "$(run 301 issue-implement success issues main 'Any issue' 2026-11-03T00:00:00Z | jq -c '.check_suite_node_id = null')"
+CAP=3 CEIL=48 nextf
+expect "and a run listed with no check suite"                          test "$(val action): $(val reason)" = "hold: could not read this month's agent spend"
+mv "$WORK/runs.bak" "$WORK/api/_repos_o_r_actions_workflows_21_runs"
+
+# A busy month: 420 runs of three agent workflows, 120 of them skipped. Each of the
+# other 300 has two annotated jobs (runner-report's notice alone, and an agent's of
+# 0.1 USD) and a quiet one. One call per run and per job would be over 900.
+cp -R "$WORK/api" "$WORK/api.bak"
+api /repos/o/r/actions/workflows '{"workflows":[{"id":22},{"id":31},{"id":32},{"id":33}]}'
+jq -nr '
+  def file($p; $v): "\($p | gsub("/"; "_"))\t\($v | tojson)";
+  def note($t; $m): {title: $t, message: $m};
+  (range(0; 3) as $w | file("/repos/o/r/actions/workflows/\(31 + $w)/runs"; {workflow_runs: [range(0; 140) | (5000 + $w * 1000 + .) as $s
+     | {check_suite_id: $s, check_suite_node_id: "CS_\($s)", conclusion: (if . < 40 then "skipped" else "success" end),
+        referenced_workflows: [{path: "dodi-smart/.github/.github/workflows/pr-review.yml@refs/tags/v1"}]}]})),
+  (range(0; 3) as $w | range(40; 140) | (5000 + $w * 1000 + .) as $s
+   | file("/repos/o/r/check-suites/\($s)/check-runs"; {check_runs: [range(1; 4) | {id: ($s * 10 + .), output: {annotations_count: (if . == 3 then 0 else 1 end)}}]}),
+     file("/repos/o/r/check-runs/\($s)1/annotations"; [note("Runner"; "light")]),
+     file("/repos/o/r/check-runs/\($s)2/annotations"; [note("Agent run"; "stage=review model=m turns=1 cost=0.1 priced=table wall=1 pr=\($s) (r)")]))' |
+  while IFS=$'\t' read -r f v; do printf '%s' "$v" > "$WORK/api/$f"; done
+rm "$WORK/api/.calls"
+CAP=3 CEIL=48 nextf
+expect "a month of 300 agent runs is summed whole"                     test "$(val action) $(val spend)" = 'dispatch 30'
+# 2 for the PRs and issues, 1 + 4 for the workflows, 6 pages of runs, 6 batches of 50.
+expect "in 19 calls, not one per run and job"                          test "$(grep -c . "$WORK/api/.calls")" -le 19
+expect "and none of them opens a run on its own"                       bash -c '! grep -q "check-suites/" "$1"' _ "$WORK/api/.calls"
+
+# What a batch cannot hold is read over REST, that suite alone: 11 jobs with the
+# notice on the last (5045), and 51 notes with it last (6045).
+api /repos/o/r/check-suites/5045/check-runs "$(jq -nc '{check_runs: [range(1; 12) | {id: (9000 + .), output: {annotations_count: (if . == 11 then 1 else 0 end)}}]}')"
+api /repos/o/r/check-runs/9011/annotations "[$(note 'stage=x model=m turns=1 cost=3 priced=table wall=1 (x)')]"
+api /repos/o/r/check-runs/60452/annotations "$(jq -c --argjson n "$(note 'stage=x model=m turns=1 cost=4 priced=table wall=1 (x)')" -n '[range(0; 50) | {title: "Runner", message: "x"}] + [$n]')"
+rm "$WORK/api/.calls"
+CAP=3 CEIL=48 nextf
+expect "a run with more jobs or notes than a batch holds is still counted whole" test "$(val spend)" = 36.8
+expect "and only such a run is opened on its own" \
+  test "$(grep -oE 'check-suites/[0-9]+' "$WORK/api/.calls" | paste -sd ' ' -)" = 'check-suites/5045 check-suites/6045'
+rm "$WORK/api/_repos_o_r_check-runs_9011_annotations"
+CAP=3 CEIL=48 nextf
+expect "and it holds when that read fails"                             test "$(val action): $(val reason)" = "hold: could not read this month's agent spend"
+rm -rf "$WORK/api"; mv "$WORK/api.bak" "$WORK/api"
 CAP=3 CEIL=36 nextf
 expect "next holds at the ceiling"                                     test "$(val action)" = hold
 rm "$WORK/api/graphql-issues"

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# gh, with a rate-limit error noted for the job's budget line. `budget.sh start` puts
+# this directory first on PATH, so it covers every later step whichever script or
+# token makes the call, and a job without the action never meets it.
+#
+# Input, output and exit code are gh's own. A call that works costs one small file
+# and nothing else: a job can make hundreds.
+real=''
+IFS=:
+for dir in $PATH; do
+  # Not this file, whatever its directory is called, and not a copy of it: two refs in a
+  # job would call each other forever.
+  case "$dir" in */api-budget/bin) continue ;; esac
+  if [ -x "$dir/gh" ] && ! [ "$dir/gh" -ef "${BASH_SOURCE[0]}" ]; then real="$dir/gh"; break; fi
+done
+unset IFS
+[ -n "$real" ] || { echo "gh: command not found" >&2; exit 127; }
+
+err="${RUNNER_TEMP:-/nonexistent}/api-budget/gh.$$"
+# No state directory, or a full disk: gh matters more than the note.
+{ : > "$err"; } 2>/dev/null || exec "$real" "$@"
+
+"$real" "$@" 2> "$err"; rc=$?
+if [ -s "$err" ]; then
+  cat "$err" >&2
+  if [ "$rc" -ne 0 ] && grep -qiE 'rate limit|abuse detection|HTTP 429' "$err"; then
+    "$BASH" "${BASH_SOURCE[0]%/*}/../budget.sh" seen "$err" "$@" >/dev/null 2>&1
+  fi
+fi
+rm -f "$err"
+exit "$rc"

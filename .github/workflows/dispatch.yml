@@ -50,20 +50,20 @@ jobs:
       actions: read            # this month's runs, whose notices hold the spend
       checks: read             # the Agent run notices on their jobs
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.69.1
         with:
           selector: light
 
       # Before any App token: on a public repo anyone can review, edit an issue
       # or close a PR, and none of that may reach the App key.
       - id: sender
-        uses: dodi-smart/.github/actions/sender-check@v1
+        uses: dodi-smart/.github/actions/sender-check@pinned/v1.69.1
 
       # A read-only token, for the App's login that names the agent PRs, and
       # for the issue read: across the org, so a blocker in another repo counts.
       - id: app
         if: steps.sender.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.69.1
         with:
           client-id:        ${{ secrets.GH_APP_CLIENT_ID }}
           private-key:      ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -72,7 +72,7 @@ jobs:
 
       # Logs the API budgets, off without an endpoint: README, API budget.
       - if: vars.CI_OTLP_ENDPOINT != '' && steps.sender.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/api-budget@v1
+        uses: dodi-smart/.github/actions/api-budget@pinned/v1.69.1
         with:
           phase:         start
           app-token:     ${{ steps.app.outputs.token }}
@@ -81,7 +81,7 @@ jobs:
 
       - id: next
         if: steps.sender.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.69.1
         with:
           command:             next
           dispatch:            ${{ vars.FACTORY_DISPATCH }}
@@ -96,7 +96,7 @@ jobs:
       # universal set, so it exists.
       - id: app-write
         if: steps.sender.outputs.proceed == 'true' && steps.next.outputs.action == 'dispatch'
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.69.1
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -130,7 +130,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - if: always() && vars.CI_OTLP_ENDPOINT != '' && steps.sender.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/api-budget@v1
+        uses: dodi-smart/.github/actions/api-budget@pinned/v1.69.1
         with:
           phase:         end
           app-token:     ${{ steps.app.outputs.token }}

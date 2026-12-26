@@ -184,14 +184,14 @@ jobs:
       head:       ${{ steps.head.outputs.sha }}
       tree:       ${{ steps.head.outputs.tree }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.69.1
         with:
           selector: light
 
       # A finished check run carries no pull request, so the gate reads its
       # labels live from the number, as it does on every event.
       - id: agent-gate
-        uses: dodi-smart/.github/actions/agent-gate@v1
+        uses: dodi-smart/.github/actions/agent-gate@pinned/v1.69.1
         with:
           labels:        ${{ github.event.issue.number && toJson(github.event.issue.labels.*.name) || github.event.pull_request && toJson(github.event.pull_request.labels.*.name) || '[]' }}
           number:        ${{ env.PR_NUMBER }}
@@ -228,7 +228,7 @@ jobs:
 
       - id: level
         if: steps.pr.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/pr-level@v1
+        uses: dodi-smart/.github/actions/pr-level@pinned/v1.69.1
         with:
           number:          ${{ env.PR_NUMBER }}
           sensitive-paths: ${{ inputs.sensitive-paths }}
@@ -241,7 +241,7 @@ jobs:
       # read for the head tree a submit is held to.
       - id: app
         if: steps.level.outcome == 'success'
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.69.1
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -281,7 +281,7 @@ jobs:
 
       - id: team
         if: steps.head.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:    team
           properties: ${{ toJson(github.event.repository.custom_properties) }}
@@ -290,7 +290,7 @@ jobs:
       # One listing for the four comments this reads.
       - id: comments
         if: steps.head.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:   comments
           number:    ${{ env.PR_NUMBER }}
@@ -301,7 +301,7 @@ jobs:
       # from the comment's edit history verifies, but is not the record.
       - id: quiz
         if: steps.head.outputs.proceed == 'true' && env.HAS_QUIZ_KEY == 'true' && steps.comments.outputs.pr-quiz-path != ''
-        uses: dodi-smart/.github/actions/pr-quiz@v1
+        uses: dodi-smart/.github/actions/pr-quiz@pinned/v1.69.1
         with:
           command:   read
           key:       ${{ secrets.PR_QUIZ_KEY }}
@@ -315,7 +315,7 @@ jobs:
 
       - id: smoke
         if: steps.head.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:    smoke
           number:     ${{ env.PR_NUMBER }}
@@ -332,7 +332,7 @@ jobs:
       # submit frozen or refused, or checks-green turned.
       - id: graded
         if: steps.head.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/task-list@v1
+        uses: dodi-smart/.github/actions/task-list@pinned/v1.69.1
         with:
           command:         checklist
           level:           ${{ steps.level.outputs.level }}
@@ -354,7 +354,7 @@ jobs:
           token:           ${{ steps.app.outputs.token }}
 
       - if: steps.graded.outputs.changed == 'true' && !startsWith(github.event_name, 'pull_request')
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.69.1
         with:
           key:       pr-checklist
           id:        ${{ steps.comments.outputs.pr-checklist-id }}
@@ -365,14 +365,14 @@ jobs:
 
       - id: checklist
         if: steps.head.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:          checklist
           checklist-result: ${{ steps.graded.outputs.result }}
 
       - id: checks
         if: steps.head.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:        checks
           head-sha:       ${{ steps.head.outputs.sha }}
@@ -382,7 +382,7 @@ jobs:
       # and the merge record.
       - id: stored
         if: steps.head.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:    state
           index-path: ${{ steps.comments.outputs.pr-evidence-path }}
@@ -395,7 +395,7 @@ jobs:
           && contains(fromJSON('["opened","reopened","ready_for_review","review_requested","smoke"]'), env.EVENT_KIND)
           && fromJSON(steps.stored.outputs.state || '{}').guide.head != ''
           && fromJSON(steps.stored.outputs.state || '{}').guide.tree != steps.head.outputs.tree
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:   substantive
           number:    ${{ env.PR_NUMBER }}
@@ -407,7 +407,7 @@ jobs:
 
       - id: plan
         if: steps.head.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:      guide-plan
           event-action: ${{ env.EVENT_KIND }}
@@ -432,7 +432,7 @@ jobs:
 
       - id: pick
         if: steps.decide.outputs.guide == 'true'
-        uses: dodi-smart/.github/actions/pick-runner@v1
+        uses: dodi-smart/.github/actions/pick-runner@pinned/v1.69.1
         with:
           weight: ${{ inputs.runner-weight }}
           labels: ${{ inputs.runner-labels }}
@@ -441,7 +441,7 @@ jobs:
       - if: >-
           github.event.action == 'labeled' && steps.plan.outcome == 'success'
           && steps.decide.outputs.guide != 'true'
-        uses: dodi-smart/.github/actions/clear-request-label@v1
+        uses: dodi-smart/.github/actions/clear-request-label@pinned/v1.69.1
         with:
           number: ${{ env.PR_NUMBER }}
           label:  agent:evidence
@@ -462,7 +462,7 @@ jobs:
 
       - id: gate
         if: steps.head.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:       gate
           level:         ${{ steps.level.outputs.level }}
@@ -495,7 +495,7 @@ jobs:
       # recorded, nor requested, nor already reviewing.
       - id: ask
         if: steps.head.outputs.proceed == 'true' && steps.head.outputs.merged != 'true' && steps.team.outputs.mention != ''
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command: ask
           number:  ${{ env.PR_NUMBER }}
@@ -524,7 +524,7 @@ jobs:
         if: >-
           steps.head.outputs.merged == 'true'
           && fromJSON(steps.stored.outputs.state || '{}').record == ''
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:        record
           pr-path:        ${{ steps.level.outputs.pr-path }}
@@ -538,7 +538,7 @@ jobs:
 
       - id: publish-record
         if: steps.record.outcome == 'success'
-        uses: dodi-smart/.github/actions/pr-artifact@v1
+        uses: dodi-smart/.github/actions/pr-artifact@pinned/v1.69.1
         with:
           name:   merge-record
           file:   ${{ steps.record.outputs.path }}
@@ -571,7 +571,7 @@ jobs:
 
       - id: index
         if: steps.gate.outcome == 'success'
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:       index
           state:         ${{ steps.stored.outputs.state }}
@@ -606,7 +606,7 @@ jobs:
           fi
 
       - if: steps.index.outcome == 'success' && steps.unchanged.outputs.same != 'true'
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.69.1
         with:
           key:       pr-evidence
           author:    ${{ steps.app.outputs.app-slug }}
@@ -633,7 +633,7 @@ jobs:
     env:
       PR_NUMBER: ${{ needs.evidence.outputs.number }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.69.1
         with:
           selector: ${{ needs.evidence.outputs.runner }}
 
@@ -654,7 +654,7 @@ jobs:
           python-version: '3.x'
 
       - id: agent
-        uses: dodi-smart/.github/actions/run-agent@v1
+        uses: dodi-smart/.github/actions/run-agent@pinned/v1.69.1
         env:
           PROMPT: |
             Use the review-guide skill for pull request #${{ needs.evidence.outputs.number }} in ${{ github.repository }},
@@ -689,7 +689,7 @@ jobs:
 
       - id: app
         if: always() && steps.agent.outcome != 'cancelled'
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.69.1
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -702,7 +702,7 @@ jobs:
         if: >-
           steps.app.outputs.token != ''
           && contains(fromJSON('["L2","L3"]'), needs.evidence.outputs.level)
-        uses: dodi-smart/.github/actions/pr-artifact@v1
+        uses: dodi-smart/.github/actions/pr-artifact@pinned/v1.69.1
         with:
           name:   review-guide
           file:   ${{ runner.temp }}/agent-out/review-guide.html
@@ -713,7 +713,7 @@ jobs:
 
       - id: size
         if: ${{ !cancelled() && steps.app.outputs.token != '' && steps.agent.outcome == 'success' }}
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command: size
           number:  ${{ env.PR_NUMBER }}
@@ -724,7 +724,7 @@ jobs:
       # the guide was not written, or its row stays "being written" for good.
       - id: index-now
         if: ${{ !cancelled() && steps.app.outputs.token != '' }}
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.69.1
         with:
           key:       pr-evidence
           author:    ${{ steps.app.outputs.app-slug }}
@@ -734,7 +734,7 @@ jobs:
 
       - id: stored
         if: ${{ !cancelled() && steps.app.outputs.token != '' }}
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:    state
           index-path: ${{ runner.temp }}/index-now.md
@@ -745,7 +745,7 @@ jobs:
       # a guide that keeps failing would cost a model run per check run.
       - id: state
         if: ${{ !cancelled() && steps.stored.outcome == 'success' }}
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:       guide-state
           state:         ${{ steps.stored.outputs.state }}
@@ -758,7 +758,7 @@ jobs:
 
       - id: splice
         if: ${{ !cancelled() && steps.state.outcome == 'success' }}
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.69.1
         with:
           command:       splice
           state:         ${{ steps.state.outputs.state }}
@@ -767,7 +767,7 @@ jobs:
           guide-md-path: ${{ runner.temp }}/agent-out/review-guide.md
 
       - if: ${{ !cancelled() && steps.splice.outcome == 'success' }}
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.69.1
         with:
           key:       pr-evidence
           author:    ${{ steps.app.outputs.app-slug }}
@@ -778,7 +778,7 @@ jobs:
 
       # `agent:evidence` is a request, never a record.
       - if: always() && github.event.action == 'labeled'
-        uses: dodi-smart/.github/actions/clear-request-label@v1
+        uses: dodi-smart/.github/actions/clear-request-label@pinned/v1.69.1
         with:
           number: ${{ env.PR_NUMBER }}
           label:  agent:evidence

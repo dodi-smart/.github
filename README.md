@@ -1651,6 +1651,11 @@ should still exit 0 when the repo lacks the script it calls. Installing the
 drop-in needs Linux and passwordless sudo; elsewhere the run warns and goes on
 without the hooks. The drop-in is removed after the run.
 
+Every run also sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`, because
+claude-code-action ends the run at the session's first result, before a
+background subagent has reported. Subagents still run in parallel. A prompt
+cannot count on `run_in_background`, for Bash commands included.
+
 A workflow that calls run-agent directly forwards the five itself, as
 `org-plugins`, `org-plugin-marketplaces`, `agent-env`, `agent-env-secret` and
 `agent-hooks`.

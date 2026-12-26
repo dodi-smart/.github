@@ -42,6 +42,9 @@ expect "and fills missing fields"                      test "$(field '.blocking[
 decide '{"verdict":"changes","blocking":[],"why":"The agent reached its turn cap after 40 turns."}'
 expect "run-agent's fallback is changes"               test "$(field .verdict)" = changes
 expect "with its why as the one blocking entry"        test "$(field '.blocking[0].summary')" = 'The agent reached its turn cap after 40 turns.'
+WHY='The agent reached its turn cap after 40 turns.' decide '{"verdict":"approve","blocking":[]}'
+expect "an approve from a run that did not finish is changes" test "$(field .verdict)" = changes
+expect "with that reason as the one blocking entry"    test "$(field '.blocking[0].summary')" = 'The agent reached its turn cap after 40 turns.'
 decide 'not json'
 expect "an unreadable file is changes"                 test "$(field .verdict)" = changes
 decide '{"verdict":"lgtm","blocking":[]}'

@@ -1,3 +1,9 @@
+## [1.69.0](https://github.com/dodi-smart/.github/compare/v1.68.5...v1.69.0) (2026-12-26)
+
+### ✨ Features
+
+* **api-budget:** log each job's GitHub API budget and rate-limit errors over OTLP ([#303](https://github.com/dodi-smart/.github/issues/303)) ([4b404de](https://github.com/dodi-smart/.github/commit/4b404de4bff0794fe02e3842168e8786c5d9172b))
+
 ## [1.68.5](https://github.com/dodi-smart/.github/compare/v1.68.4...v1.68.5) (2026-12-26)
 
 ### 🐛 Bug Fixes

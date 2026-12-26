@@ -1,3 +1,9 @@
+## [1.68.5](https://github.com/dodi-smart/.github/compare/v1.68.4...v1.68.5) (2026-12-26)
+
+### 🐛 Bug Fixes
+
+* **run-agent:** wait for subagents, so a review never ends without its verdict ([#302](https://github.com/dodi-smart/.github/issues/302)) ([db9c7d8](https://github.com/dodi-smart/.github/commit/db9c7d8de75ba333d4e06af86b1de5506362317b))
+
 ## [1.68.4](https://github.com/dodi-smart/.github/compare/v1.68.3...v1.68.4) (2026-12-22)
 
 ### 🐛 Bug Fixes

@@ -75,6 +75,7 @@ on:
       CLAUDE_CODE_OAUTH_TOKEN: { required: true }
       GH_APP_CLIENT_ID:        { required: false }
       GH_APP_PRIVATE_KEY:      { required: false }
+      CI_OTLP_KEY:             { required: false }   # actions/api-budget; without it that action does nothing
       AGENT_ENV_SECRET:        { required: false }   # KEY=VALUE lines for the agent alone
 
 # One loop per PR at a time, keyed on its branch, which every one of the three
@@ -156,6 +157,15 @@ jobs:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
           permissions: statuses:read
+
+      # Logs the API budgets, off without an endpoint: README, API budget.
+      - if: vars.CI_OTLP_ENDPOINT != '' && steps.gate.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/api-budget@v1
+        with:
+          phase:         start
+          app-token:     ${{ steps.app.outputs.token }}
+          otlp-endpoint: ${{ vars.CI_OTLP_ENDPOINT }}
+          otlp-key:      ${{ secrets.CI_OTLP_KEY }}
 
       # A sweep decides nothing about one PR: it lists the conflicted ones below.
       - id: decide
@@ -327,6 +337,14 @@ jobs:
             gh pr edit "$pr" --repo "$REPO" --add-label agent:iterate
             echo "::notice title=Relayed::#$pr conflicts with its base; the update runs on the labeled event."
           done
+
+      - if: always() && vars.CI_OTLP_ENDPOINT != '' && steps.gate.outputs.proceed == 'true'
+        uses: dodi-smart/.github/actions/api-budget@v1
+        with:
+          phase:         end
+          app-token:     ${{ steps.app.outputs.token }}
+          otlp-endpoint: ${{ vars.CI_OTLP_ENDPOINT }}
+          otlp-key:      ${{ secrets.CI_OTLP_KEY }}
 
   # Merge the base in as one round: ONE merge commit on the head, pushed by
   # push-round in merge mode (same holdout and author rules, counted as a round).

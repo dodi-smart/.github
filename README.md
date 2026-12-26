@@ -52,6 +52,7 @@ fleet changes.
 | `CLAUDE_CODE_OAUTH_TOKEN` | every agent workflow |
 | `GH_APP_CLIENT_ID` + `GH_APP_PRIVATE_KEY` | the App token other workflows mint (release pushes, deps-verify). The runner picker no longer uses them |
 | `AGENT_ENV_SECRET` | optional; secret env for every agent run, see [Org additions to agent runs](#org-additions-to-agent-runs) |
+| `CI_OTLP_KEY` | optional; the ingestion key [API budget](#api-budget) sends its log lines with |
 
 `GH_APP_CLIENT_ID` is the one name for that secret. Migrate a repo still carrying
 the older `GH_APP_ID`. The runner picker is static and makes no API call, so it
@@ -527,6 +528,7 @@ Renovate marker, and a bump releases as `chore(deps)`.
 | `actions/migration-lint` | Lints the `*.sql` migrations a pull request added or changed with a pinned squawk, as annotations. Advisory unless `blocking: true`; squawk failing to install or run always fails it. What `supabase-checks.yml`'s `migration-lint` job calls. The caller checks out first |
 | `actions/dependency-check` | Scans the lockfiles a pull request changed with osv-scanner and reports only the vulnerabilities it introduced, as a job summary table, with an optional `fail-on` threshold (`none` by default). Skipped for dependency PRs (it classifies its `author` input with `agent-gate`'s `gate.sh kind`). Reports through the job summary; it has no outputs |
 | `actions/sbom` | Builds a CycloneDX SBOM of the checkout (a Gradle build's resolved graph through its CycloneDX plugin or cdxgen, merged with every lockfile syft reads) and attaches it to the GitHub release of each tag a run cut, as `sbom-<tag>.cdx.json`. Used by `release.yml`'s `sbom` input. Never fails the job: every problem is a warning and a line in the job summary, and an SBOM with no components is not attached |
+| `actions/api-budget` | Logs a job's GitHub API budgets at its end, and the change since its start, as OTLP log lines, with any rate-limit error its `gh` calls met. Off without an ingestion key. Never fails the job. See [API budget](#api-budget) |
 | `actions/runner-report` | Writes which runner a job got (name, pool, labels, OS, image, queue time) to the job summary and a notice, or with `mode: run` a "Where it ran" table for every job of the run. Needs `actions: read` for queue time; without it the runner is still named. Never fails the job |
 | `actions/run-phases` | Runs a job's install, lint, design-lint, typecheck, test, build and smoke commands as timed phases, each in its own shell, and writes a timing and peak-memory table to the job summary. `log-dir` also writes each phase's output to a file; `keep-going: true` runs every phase and the `failed` output lists the ones that failed. The `peak-rss` output is the largest per-phase peak memory in MiB. What `pr-checks.yml` and `deps-verify.yml` run their commands with |
 | `actions/wait-for-deployment` | Waits for the frontend host's successful GitHub Deployment of the checked-out commit, or for a route to report its sha. What `supabase-deploy.yml`'s health check calls |
@@ -2043,6 +2045,71 @@ WIP, the median wait and the month's spend.
 issue-implement accepts the request from the org App alone (`allowed-bots`), and
 clears `agent:implement` whenever its gate stops a request, a bot's issue
 included, so a stopped request never holds a WIP slot.
+
+## API budget
+
+A workflow that runs out of GitHub API calls fails in ways that do not name the cause, and
+there is no page that shows who spent them. `actions/api-budget` makes it visible: one step once
+the tokens exist, one as the last step.
+
+```yaml
+- if: vars.CI_OTLP_ENDPOINT != ''
+  uses: dodi-smart/.github/actions/api-budget@v1
+  with:
+    phase: start
+    app-token: ${{ steps.app.outputs.token }}   # optional
+    otlp-endpoint: ${{ vars.CI_OTLP_ENDPOINT }}
+    otlp-key: ${{ secrets.CI_OTLP_KEY }}
+# ... the job ...
+- if: always() && vars.CI_OTLP_ENDPOINT != ''
+  uses: dodi-smart/.github/actions/api-budget@v1
+  with:
+    phase: end
+    app-token: ${{ steps.app.outputs.token }}
+    otlp-endpoint: ${{ vars.CI_OTLP_ENDPOINT }}
+    otlp-key: ${{ secrets.CI_OTLP_KEY }}
+```
+
+The two identities have separate budgets: `GITHUB_TOKEN` has 1,000 requests an hour for each
+repository, and an App installation has at least 5,000 for everything it does in the org.
+
+**Turning it on.** Set the variable `CI_OTLP_ENDPOINT` (the receiver's https base URL, without
+`/v1/logs`) and the secret `CI_OTLP_KEY`. Without either the action does nothing, so a pull
+request from a fork is fine. A caller that lists its secrets has to add
+`CI_OTLP_KEY: ${{ secrets.CI_OTLP_KEY }}`, and only once the version it pins declares it: an
+undeclared secret stops the run at startup. The receiver learns the repository's name, so give
+the secret only to repositories whose name may leave the org. Never use the action in a job
+that runs an agent or a pull request's code.
+
+`dispatch.yml`, the `gate` job of `pr-iterate.yml` and `deps-automerge.yml` use it, picked by
+reading the calls they make. In `deps-automerge.yml` the App token is minted inside
+`merge-gate`, so its rate-limit errors are logged and its budget is not.
+
+| Line | Sent | Fields |
+|---|---|---|
+| `github.api_budget` | at the end, one per identity, resource (`core`, `graphql`, `search`) and counter | `identity` (`github-token`, `app`), `resource`, `counter` (`repo`, `org`), `limit`, `used`, `remaining`, `remaining_pct`, `reset`, `delta`, `used_since_start` |
+| `github.api_rate_limited` | at the end, one per error, about 50 at most | `limit_kind` (`primary`, `secondary`, `unknown`), `status`, `retry_after_s`, `endpoint`, `identity` (also `person`, `unknown`), `resource` |
+
+Both also carry `repository`, `workflow`, `job`, `run_id` and `run_attempt`.
+
+- **`used_since_start` is an estimate, not what the job spent.** Jobs share a token, so calls
+  other jobs made in the meantime are in it too. `delta` says how to read it: `estimate`;
+  `window-reset` when the hour turned over in between, so the number is unknown and left out; or
+  `no-start` when there was no first reading.
+- **A token can have two hourly counters.** `GET /rate_limit` reports one. Calls to a repository
+  can be charged to another, with its own reset, that only their own response headers show.
+  `counter: repo` is that one, so it is what a workflow spends. A second line with `counter: org`
+  is what the endpoint reports, sent only when it is a different counter and in use. This was
+  measured with a person's token; for a CI token the lines themselves will show it.
+- **The secondary limit is only visible as an error.** GitHub has no endpoint for it. After the
+  start, `gh` in the job is `bin/gh`, which runs the real one unchanged and notes a rate-limit
+  error, whichever script or step made the call. `gh` does not show the `retry-after` header, so
+  `retry_after_s` is mostly absent.
+- **The endpoint is a pattern.** Every segment that is not one of GitHub's own words becomes
+  `{}`. The token, the URL, the response body and the error text are never sent.
+- Each step costs an identity one REST call and one GraphQL point, and the end step's own are in
+  `used_since_start`. The action reads once per step and never polls.
+- Each request is limited to 3 seconds: at most 3 for the start and 6 for the end.
 
 ## Renovate
 

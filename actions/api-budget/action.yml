@@ -1,0 +1,38 @@
+# How much of its GitHub API budgets a job found and left, and the rate-limit errors
+# in between. Thin wrapper; the mechanics and the reasoning are in budget.sh, the
+# fields in the README.
+#
+# Two steps: `phase: start` once the tokens exist, and `phase: end` with `if: always()`
+# as the last step. After the start, `gh` is bin/gh for the rest of the job. Never use
+# it in a job that runs an agent or a pull request's code: the end step holds the key.
+name: API budget
+description: >-
+  Log a job's GitHub API budgets at its end, the change since its start, and any rate-limit
+  error its gh calls met, over OTLP/HTTP. Does nothing without an ingestion key. Never fails the job.
+
+inputs:
+  phase:
+    description: '`start` or `end`. Run the end step with `if: always()`.'
+    required: true
+  app-token:
+    description: 'An App installation token, to measure its budget beside the one of GITHUB_TOKEN. Empty measures GITHUB_TOKEN alone.'
+    default: ''
+  otlp-endpoint:
+    description: 'Base URL of the OTLP/HTTP receiver, https only; `/v1/logs` is added. Empty turns the action off.'
+    default: ''
+  otlp-key:
+    description: 'Ingestion key of the receiver. Empty turns the action off.'
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PHASE:       ${{ inputs.phase }}
+        GH_TOKEN:    ${{ github.token }}
+        APP_TOKEN:   ${{ inputs.app-token }}
+        OTLP_URL:    ${{ inputs.otlp-endpoint }}
+        OTLP_KEY:    ${{ inputs.otlp-key }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: '"$ACTION_PATH/budget.sh" "$PHASE" || true'

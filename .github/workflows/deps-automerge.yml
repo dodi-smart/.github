@@ -43,6 +43,7 @@ on:
     secrets:
       GH_APP_CLIENT_ID:   { required: false }
       GH_APP_PRIVATE_KEY: { required: false }
+      CI_OTLP_KEY:        { required: false }   # actions/api-budget; without it that action does nothing
 
 # No concurrency group. A burst of events (a verdict label, a status and the
 # PR Checks run within seconds) made GitHub cancel the pending runs of one, and
@@ -91,6 +92,15 @@ jobs:
       - uses: dodi-smart/.github/actions/runner-report@v1
         with:
           selector: '["self-hosted","Linux","light"]'
+
+      # Logs the API budget, off without an endpoint: README, API budget. merge-gate mints
+      # the App token itself, so only its errors are seen, not its budget.
+      - if: vars.CI_OTLP_ENDPOINT != ''
+        uses: dodi-smart/.github/actions/api-budget@v1
+        with:
+          phase:         start
+          otlp-endpoint: ${{ vars.CI_OTLP_ENDPOINT }}
+          otlp-key:      ${{ secrets.CI_OTLP_KEY }}
 
       # A dependency bot's minor, patch or lockfile update. Every case dropped
       # here is one the gate would refuse: a non-bot PR or a label that is not a
@@ -179,3 +189,10 @@ jobs:
           kill-switch:    ${{ vars.SYNC_AUTOMERGE }}
           client-id:      ${{ secrets.GH_APP_CLIENT_ID }}
           private-key:    ${{ secrets.GH_APP_PRIVATE_KEY }}
+
+      - if: always() && vars.CI_OTLP_ENDPOINT != ''
+        uses: dodi-smart/.github/actions/api-budget@v1
+        with:
+          phase:         end
+          otlp-endpoint: ${{ vars.CI_OTLP_ENDPOINT }}
+          otlp-key:      ${{ secrets.CI_OTLP_KEY }}

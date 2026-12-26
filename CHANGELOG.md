@@ -1,3 +1,9 @@
+## [1.69.1](https://github.com/dodi-smart/.github/compare/v1.69.0...v1.69.1) (2026-12-26)
+
+### ⚡ Performance Improvements
+
+* **factory:** read agent spend in GraphQL batches, not one call per run and job ([#305](https://github.com/dodi-smart/.github/issues/305)) ([8d33309](https://github.com/dodi-smart/.github/commit/8d33309ae6305dc04ab14f63d951760ff158732d))
+
 ## [1.69.0](https://github.com/dodi-smart/.github/compare/v1.68.5...v1.69.0) (2026-12-26)
 
 ### ✨ Features

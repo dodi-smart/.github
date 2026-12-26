@@ -421,9 +421,18 @@ if [ -z "$conflicted" ]; then
 fi
 
 if [ -z "$conflicted" ] && [ -z "$hotfix" ] && [ -z "$regenerated" ]; then
-  git push origin "$TO"
-  out result merged
-  exit 0
+  if git push origin "$TO"; then
+    out result merged
+    exit 0
+  fi
+  # $TO moved since the fetch: merge again onto what it is now. Refused every
+  # time (a rule, not a race), it takes the pull request, whose checks must run.
+  if [ "${ATTEMPT:-1}" -lt 3 ]; then
+    echo "::notice::$TO did not take the push; merging again onto its current head."
+    ATTEMPT=$(( ${ATTEMPT:-1} + 1 )) exec "${BASH_SOURCE[0]}"
+  fi
+  refused=1
+  git commit -q --amend -m "$subject"
 fi
 
 # Clean hotfix or a regenerated lockfile: the merge commit as built. Conflict:
@@ -434,6 +443,7 @@ fi
 if [ -z "$conflicted" ]; then
   src=HEAD kind=clean
   why="The back-merge of \`$FROM\` into \`$TO\` has to go through a pull request (a fix that \`$TO\` lacked, or a regenerated lockfile), but it could not be opened."
+  [ -z "${refused:-}" ] || why="\`$TO\` refused the push of the back-merge of \`$FROM\` three times, and a pull request for it could not be opened."
 elif [ -n "$regressed" ]; then
   src="refs/remotes/origin/$FROM" kind=conflict
   why="Merging \`$FROM\` into \`$TO\` after \`$label\` would move a version on \`$TO\` backwards, so it needs a person. Keep \`$TO\`'s version wherever it is the higher."

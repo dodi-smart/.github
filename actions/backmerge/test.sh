@@ -639,6 +639,36 @@ has "the issue says why" "$LOG" "would move a version on \`develop\` backwards"
 has "the issue lists the lowered key" "$LOG" "- \`app-a/version.properties: version: 1.2.0 -> 1.1.9\`"
 eq "the work tree is not left mid-merge" "$(git -C "$W" rev-parse -q --verify MERGE_HEAD || echo clean)" clean
 
+# $1 a snippet the origin runs before develop may move; it fails to refuse the push.
+# shellcheck disable=SC2016  # the $1 inside is the hook's own
+on_develop() { printf '#!/usr/bin/env bash\n[ "$1" = refs/heads/develop ] || exit 0\n%s\n' "$1" > "$O/hooks/update"; chmod +x "$O/hooks/update"; }
+
+echo "develop moves while the release is merged: merged again onto it"
+mk race
+commit_on main package.json '{"version":"1.0.0"}' "chore(release): 1.0.0 [skip ci]"
+commit_on develop b.txt meanwhile "feat: meanwhile"
+later=$(rev develop); git -C "$O" update-ref refs/heads/develop "$later^"
+on_develop "[ -f moved ] && exit 0; touch moved; git update-ref refs/heads/develop $later; exit 1"
+run v1.0.0
+eq "exits 0" "$RC" 0
+has "result is merged" "$OUTPUTS" "result=merged"
+eq "the change that got in between is kept" "$(show develop b.txt)" meanwhile
+eq "and the release is in" "$(show develop package.json)" '{"version":"1.0.0"}'
+eq "no gh call" "$LOG" ""
+
+echo "develop refuses every push: a pull request, not a failed release"
+mk refused
+commit_on main package.json '{"version":"1.0.0"}' "chore(release): 1.0.0 [skip ci]"
+before=$(rev develop)
+on_develop "echo x >> tries; exit 1"
+run v1.0.0
+eq "exits 0" "$RC" 0
+has "result is pull-request" "$OUTPUTS" "result=pull-request"
+eq "after three tries" "$(wc -l < "$O/tries" | tr -d ' ')" 3
+eq "develop untouched" "$(rev develop)" "$before"
+eq "its checks run: no [skip ci]" "$(subj chore/backmerge-v1.0.0)" "chore(release): merge main into develop"
+eq "it is still a merge commit" "$(nparents chore/backmerge-v1.0.0)" 2
+
 echo "the target branch is missing: skipped, nothing pushed, nothing fetched"
 mk nodevelop
 git -C "$O" branch -q -D develop

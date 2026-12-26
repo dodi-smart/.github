@@ -212,6 +212,12 @@ deploys the tag a release actually cut rather than the push that started the
 run:
 
 ```yaml
+# One release and its deploy at a time, so an older deploy never lands last. A
+# waiting run is replaced by a newer one, which releases its commits too.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     uses: dodi-smart/.github/.github/workflows/release.yml@v1
@@ -231,6 +237,13 @@ jobs:
       SUPABASE_DB_PASSWORD:  ${{ secrets.SUPABASE_DB_PASSWORD }}
       SUPABASE_PROJECT_ID:   ${{ secrets.SUPABASE_PROJECT_ID }}
 ```
+
+If a run fails after the tag was pushed, re-run its failed jobs: the re-run
+reports the release that was already cut, so the deploy runs. It reports none
+once a newer release is on the branch, so an old run never deploys an old tag.
+It also publishes the GitHub release if the first run did not get that far, and
+warns, because it cannot make up for anything else that run publishes, such as a
+package.
 
 A staging caller drops the `released` clause from the `if:` and deploys on
 every push to its branch instead, since staging has nothing to gate on a
@@ -400,7 +413,7 @@ which repositories and branches may wake which staging.
 
 `android-deploy.yml` follows the same shape as `supabase-deploy.yml`: a job the
 caller chains on `release.yml` with `needs:`, so it builds the tag a release
-actually cut:
+actually cut. It takes the same `concurrency` block:
 
 ```yaml
 jobs:
@@ -515,6 +528,7 @@ Renovate marker, and a bump releases as `chore(deps)`.
 | `actions/staging-wake` | Wakes a product's on-demand staging through the control plane with the run's OIDC token, and with `wait` polls until it is up. With `mode: guard` it decides instead whether a deploy runs now (`deploy`) or is recorded for wake; a guard never fails the step. `staging-wake.sh` holds the rules |
 | `actions/deps-intent` | Decides from a dependency PR's diff whether `deps-verify.yml` has anything new to judge. Internal to that workflow |
 | `actions/backmerge` | Merges the release branch back into the integration branch after a release, as a merge commit: directly, or through a `chore/backmerge-<tag>` pull request when it carries a fix or conflicts. Outputs `result`, `pr` and `issue`. What `release.yml`'s last step calls; see `backmerge.sh` |
+| `actions/released-tags` | Reports the version tags a release run cut, from the tags before and after it. A re-run reports what an earlier attempt of the same run cut. Used by `release.yml` |
 | `actions/release-tooling` | Installs semantic-release and its default plugins from a pinned lockfile into a private prefix, cached on the lockfile hash, and puts `semantic-release` on `PATH` |
 | `actions/semantic-release-config` | Links the shared semantic-release config into a consumer's `node_modules` from a private prefix, never from a registry and never into the checkout it came with |
 | `actions/lcov-report` | Overall and changed-file line coverage from an LCOV file, posted as a sticky comment, with optional floors. What `pr-checks.yml`'s `coverage: lcov` calls |

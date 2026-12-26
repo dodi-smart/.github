@@ -140,5 +140,12 @@ args=( appdistribution:distribute "${signed[0]}" --app "$FIREBASE_APP_ID" --rele
 groups="$(printf '%s' "$FIREBASE_GROUPS" | tr -d '[:space:]')"
 [ -z "$groups" ] || args+=( --groups "$groups" )
 
-GOOGLE_APPLICATION_CREDENTIALS="$CREDENTIALS_FILE" \
-  npx --yes "firebase-tools@${FIREBASE_TOOLS_VERSION}" "${args[@]}"
+# firebase-tools ships no lockfile, so its version alone does not say which
+# dependencies run beside the credentials. `before` takes each as it was the day
+# that version was published, the same set on every run, and none may run a script.
+# npm answers with the object, or from version 12 with a list that holds it.
+published="$(npm view firebase-tools time --json 2>/dev/null | jq -r --arg v "$FIREBASE_TOOLS_VERSION" '[.] | flatten | .[0][$v]? // empty')" || published=''
+[ -n "$published" ] || fail "npm does not say when firebase-tools $FIREBASE_TOOLS_VERSION was published, so its dependencies cannot be pinned"
+# Nor does it get the GitHub token, which it has no use for.
+npm_config_before="$published" npm_config_ignore_scripts=true GOOGLE_APPLICATION_CREDENTIALS="$CREDENTIALS_FILE" \
+  env -u GH_TOKEN npx --yes "firebase-tools@${FIREBASE_TOOLS_VERSION}" "${args[@]}"

@@ -196,10 +196,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout-minutes }}
     environment: ${{ inputs.environment }}
+    # The project's credentials are on the steps that call the CLI, never here,
+    # where every action this job uses could read them. The database password is
+    # on the link and the push only: functions and secrets go through the API.
     env:
-      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
-      SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
       HEALTH_WAIT: ${{ inputs.health-wait-environment != '' || inputs.health-sha-route != '' }}
     steps:
       - uses: actions/checkout@v7
@@ -209,12 +209,18 @@ jobs:
           fetch-depth: 2
           persist-credentials: false
 
+      # By commit: a tag can be moved, and this one installs what then holds the
+      # production credentials.
       - name: Setup Supabase CLI
-        uses: supabase/setup-cli@v3.2.0
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
           version: ${{ inputs.cli-version }}
 
       - name: Link to Supabase project
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
         run: supabase link --project-ref "$SUPABASE_PROJECT_ID"
 
       # CLI 3 points `db push` at the local stack unless it is given `--remote`,
@@ -235,6 +241,9 @@ jobs:
       # Functions and secrets need no target: they go to the linked project on both.
       - name: Push database migrations
         env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
           SEED: ${{ inputs.seed }}
           ROLES: ${{ inputs.roles }}
         run: |
@@ -249,19 +258,7 @@ jobs:
           # shellcheck disable=SC2086
           supabase db push $flag "$DB_TARGET" --yes
 
-      # Same guard as the org's own hand-rolled deploy jobs: `functions: true`
-      # (the default) only deploys when the directory exists AND holds
-      # something, so a repo with no edge functions does not fail here.
-      - name: Deploy edge functions
-        if: inputs.functions
-        run: |
-          set -euo pipefail
-          if [ -d "supabase/functions" ] && [ "$(ls -A supabase/functions 2>/dev/null)" ]; then
-            supabase functions deploy --yes
-          else
-            echo "supabase/functions is empty or missing; nothing to deploy"
-          fi
-
+      # Before the functions, so new code never starts without a value it reads.
       # The secrets context is not available in a step-level `if:` (see
       # AGENTS.md); hoist the presence check into an env var and a step output.
       - id: have-function-secrets
@@ -277,6 +274,8 @@ jobs:
       - name: Set function secrets
         if: steps.have-function-secrets.outputs.yes == 'true'
         env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
           FUNCTION_SECRETS: ${{ secrets.FUNCTION_SECRETS }}
         run: |
           set -euo pipefail
@@ -291,6 +290,22 @@ jobs:
           trap 'rm -f "$secrets_file"' EXIT
           printf '%s\n' "$FUNCTION_SECRETS" > "$secrets_file"
           supabase secrets set --env-file "$secrets_file" --yes
+
+      # Same guard as the org's own hand-rolled deploy jobs: `functions: true`
+      # (the default) only deploys when the directory exists AND holds
+      # something, so a repo with no edge functions does not fail here.
+      - name: Deploy edge functions
+        if: inputs.functions
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -d "supabase/functions" ] && [ "$(ls -A supabase/functions 2>/dev/null)" ]; then
+            supabase functions deploy --yes
+          else
+            echo "supabase/functions is empty or missing; nothing to deploy"
+          fi
 
       - name: Say what the health check cannot prove
         if: inputs.health-url != '' && env.HEALTH_WAIT != 'true'

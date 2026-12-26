@@ -39,10 +39,11 @@ on:
   schedule:
     - cron: "23 * * * *"
 
-# Shares Publish release's group, so a promotion never reads `next` halfway
-# through a release moving it.
+# Its own group. GitHub keeps one pending run in a group and cancels the older, so
+# in Publish release's group an hourly run could cancel a release that was waiting.
+# A promotion needs no lock on `next`: it moves in one push, after its pinned tag.
 concurrency:
-  group: publish-release
+  group: promote
   cancel-in-progress: false
 
 permissions:

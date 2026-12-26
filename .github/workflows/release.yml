@@ -125,8 +125,9 @@ jobs:
       issues: write
       pull-requests: write
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    # A half-applied release is worse than a late one, so a second run queues
-    # behind the first rather than cancelling it.
+    # No concurrency group here: it is the caller's, over the release and the
+    # deploys chained on it together (README, "Release, then deploy"). It never
+    # cancels a run in progress: a half-applied release is worse than a late one.
     outputs:
       released: ${{ steps.detect.outputs.released }}
       version: ${{ steps.detect.outputs.version }}
@@ -271,54 +272,20 @@ jobs:
             echo "::endgroup::"
           done
 
+      # A re-run reports the release an earlier attempt already cut: see released.sh.
       - id: detect
         name: Detect released tags
-        run: |
-          set -euo pipefail
-          # --force: alias tags like v1 are force-moved by some configs; a moved
-          # tag keeps its name so it never shows in the by-name diff below.
-          git fetch --force origin 'refs/tags/*:refs/tags/*'
-          new_tags=$(comm -13 "$RUNNER_TEMP/tags-before" <(git tag --list | sort))
-          # Version tags only: vX.Y.Z, X.Y.Z, prefixed (core-v1.2.0) and
-          # prerelease (v1.4.0-develop.1) all match; bare aliases (v1) do not.
-          version_tags=$(grep -E '(^|[^0-9.])[0-9]+\.[0-9]+\.[0-9]+' <<<"$new_tags" || true)
+        uses: dodi-smart/.github/actions/released-tags@v1
+        with:
+          before: ${{ runner.temp }}/tags-before
+          token:  ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN || github.token }}
 
-          # Only tags THIS ref's history carries. The fetch above pulls every tag in the
-          # repository, so a release cut on another branch while this job was running lands in
-          # the diff too and is indistinguishable from our own by name alone.
-          #
-          # That is not hypothetical: on 2026-09-01 a develop run cut v1.4.0-develop.1 at
-          # 06:33:33 and a main run cut v1.4.0 at 06:34:55. The main run saw both, picked the
-          # prerelease as "newest" (see the sort below), and its own `!contains(tag, '-')` guard
-          # then skipped migrate and trigger-deploy — a release that reported success and
-          # deployed nothing.
-          reachable=""
-          while IFS= read -r t; do
-            [ -n "$t" ] || continue
-            if git merge-base --is-ancestor "$t^{commit}" HEAD 2>/dev/null; then
-              reachable+="${t}"$'\n'
-            fi
-          done <<<"$version_tags"
-          version_tags=$(printf '%s' "$reachable" | sed '/^$/d')
-
-          if [ -z "$version_tags" ]; then
-            echo "released=false" >> "$GITHUB_OUTPUT"
-            echo "tags=[]" >> "$GITHUB_OUTPUT"
-            echo "No new version tags on this ref; nothing was released."
-            exit 0
-          fi
-          # `sort -V` is NOT semver-aware: it orders v1.4.0-develop.1 AFTER v1.4.0, because it
-          # compares byte-wise once the common prefix runs out and a longer string wins. Semver
-          # says the opposite — a prerelease precedes its release. Prefer a stable tag whenever
-          # one was cut, and only fall back to the version sort among like-for-like tags.
-          stable_tags=$(grep -v -- '-' <<<"$version_tags" || true)
-          newest=$(sort -V <<<"${stable_tags:-$version_tags}" | tail -n1)
-          {
-            echo "released=true"
-            echo "tag=$newest"
-            echo "version=${newest#v}"
-            echo "tags=$(jq -Rnc '[inputs]' <<<"$version_tags")"
-          } >> "$GITHUB_OUTPUT"
+      # A re-run's checkout stays behind the release commit it reports.
+      - if: inputs.sbom && steps.detect.outputs.released == 'true' && github.run_attempt > 1
+        name: Check out the release for its SBOM
+        env:
+          TAG: ${{ steps.detect.outputs.tag }}
+        run: git checkout --quiet --force --detach "refs/tags/$TAG"
 
       # Before the backmerge, which checks out another branch: the SBOM has to
       # describe the commit the tags point at. Same job, so it reuses the

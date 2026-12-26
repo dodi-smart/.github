@@ -112,12 +112,12 @@ jobs:
       tree:     ${{ steps.tree.outputs.tree }}
       runner:   ${{ steps.pick.outputs.runner }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.68.5
         with:
           selector: light
 
       - id: gate
-        uses: dodi-smart/.github/actions/agent-gate@v1
+        uses: dodi-smart/.github/actions/agent-gate@pinned/v1.68.5
         with:
           labels:        ${{ toJson(github.event.pull_request.labels.*.name) }}
           event-name:    ${{ github.event_name }}
@@ -137,7 +137,7 @@ jobs:
       # are there, so without them it costs no level and no tree.
       - id: existing
         if: steps.gate.outputs.proceed == 'true' && env.HAS_KEY == 'true'
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.68.5
         with:
           key:       pr-quiz
           read:      'true'
@@ -156,7 +156,7 @@ jobs:
       # only when there is a quiz, or a request label to clear.
       - id: app
         if: steps.existing.outputs.id != '' || (steps.existing.outcome == 'success' && github.event.action == 'labeled')
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.68.5
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -166,7 +166,7 @@ jobs:
       # an older one pasted back from the edit history reads as invalid.
       - id: read
         if: steps.existing.outcome == 'success'
-        uses: dodi-smart/.github/actions/pr-quiz@v1
+        uses: dodi-smart/.github/actions/pr-quiz@pinned/v1.68.5
         with:
           command:   read
           key:       ${{ secrets.PR_QUIZ_KEY }}
@@ -179,7 +179,7 @@ jobs:
           steps.read.outcome == 'success'
           && (!contains(fromJSON('["synchronize","edited"]'), github.event.action)
             || contains(fromJSON('["open","failed","passed","walkthrough","walkthrough-done"]'), steps.read.outputs.status))
-        uses: dodi-smart/.github/actions/pr-level@v1
+        uses: dodi-smart/.github/actions/pr-level@pinned/v1.68.5
         with:
           sensitive-paths: ${{ inputs.sensitive-paths }}
           small-lines:     ${{ inputs.small-lines }}
@@ -201,7 +201,7 @@ jobs:
           steps.level.outcome == 'success'
           && contains(fromJSON('["synchronize","edited","ready_for_review"]'), github.event.action)
           && contains(fromJSON('["open","failed","passed","walkthrough","walkthrough-done"]'), steps.read.outputs.status)
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.68.5
         with:
           command:   substantive
           from:      ${{ fromJSON(steps.read.outputs.state).head }}
@@ -212,7 +212,7 @@ jobs:
 
       - id: plan
         if: steps.level.outcome == 'success'
-        uses: dodi-smart/.github/actions/pr-quiz@v1
+        uses: dodi-smart/.github/actions/pr-quiz@pinned/v1.68.5
         with:
           command:      plan
           event-action: ${{ github.event.action }}
@@ -237,14 +237,14 @@ jobs:
       # Only a new quiz names the team it is for, and picks a runner.
       - id: team
         if: steps.go.outputs.action == 'generate'
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.68.5
         with:
           command:    team
           properties: ${{ toJson(github.event.repository.custom_properties) }}
 
       - id: pick
         if: steps.go.outputs.action == 'generate'
-        uses: dodi-smart/.github/actions/pick-runner@v1
+        uses: dodi-smart/.github/actions/pick-runner@pinned/v1.68.5
         with:
           weight: ${{ inputs.runner-weight }}
           labels: ${{ inputs.runner-labels }}
@@ -253,7 +253,7 @@ jobs:
       # event that asks for new questions. Nothing is requested here.
       - id: stale
         if: steps.go.outputs.action == 'stale'
-        uses: dodi-smart/.github/actions/pr-quiz@v1
+        uses: dodi-smart/.github/actions/pr-quiz@pinned/v1.68.5
         with:
           command:   stale
           key:       ${{ secrets.PR_QUIZ_KEY }}
@@ -264,7 +264,7 @@ jobs:
 
       - id: write-stale
         if: steps.stale.outcome == 'success' && steps.app.outputs.token != ''
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.68.5
         with:
           key:       pr-quiz
           author:    ${{ steps.app.outputs.app-slug }}
@@ -274,7 +274,7 @@ jobs:
           token:     ${{ steps.app.outputs.token }}
 
       - if: steps.write-stale.outcome == 'success'
-        uses: dodi-smart/.github/actions/pr-quiz@v1
+        uses: dodi-smart/.github/actions/pr-quiz@pinned/v1.68.5
         with:
           command: post-record
           head-sha: ${{ steps.stale.outputs.head }}
@@ -283,7 +283,7 @@ jobs:
 
       # A request this run did not act on is cleared, so asking again works.
       - if: github.event.action == 'labeled' && steps.go.outputs.action != 'generate'
-        uses: dodi-smart/.github/actions/clear-request-label@v1
+        uses: dodi-smart/.github/actions/clear-request-label@pinned/v1.68.5
         with:
           number: ${{ github.event.pull_request.number }}
           label:  agent:quiz
@@ -305,7 +305,7 @@ jobs:
     outputs:
       status: ${{ steps.render.outputs.status }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.68.5
         with:
           selector: ${{ needs.plan.outputs.runner }}
 
@@ -313,7 +313,7 @@ jobs:
       # review request it causes can both ask. The comment changed since plan
       # read it means another run wrote questions: this one stands down.
       - id: current
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.68.5
         with:
           key:       pr-quiz
           read:      'true'
@@ -343,7 +343,7 @@ jobs:
       # the render step and deleted.
       - id: agent
         if: steps.fresh.outputs.go == 'true'
-        uses: dodi-smart/.github/actions/run-agent@v1
+        uses: dodi-smart/.github/actions/run-agent@pinned/v1.68.5
         env:
           PROMPT: |
             Write a review quiz for pull request #${{ github.event.pull_request.number }} in ${{ github.repository }}.
@@ -394,13 +394,13 @@ jobs:
 
       - id: size
         if: steps.fresh.outputs.go == 'true'
-        uses: dodi-smart/.github/actions/pr-evidence@v1
+        uses: dodi-smart/.github/actions/pr-evidence@pinned/v1.68.5
         with:
           command: size
 
       - id: render
         if: steps.fresh.outputs.go == 'true'
-        uses: dodi-smart/.github/actions/pr-quiz@v1
+        uses: dodi-smart/.github/actions/pr-quiz@pinned/v1.68.5
         with:
           command:        render
           key:            ${{ secrets.PR_QUIZ_KEY }}
@@ -427,7 +427,7 @@ jobs:
 
       - id: app
         if: always() && steps.agent.outcome != 'cancelled'
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.68.5
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -435,7 +435,7 @@ jobs:
 
       - id: write
         if: steps.app.outputs.token != '' && steps.render.outputs.ok == 'true'
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.68.5
         with:
           key:       pr-quiz
           author:    ${{ steps.app.outputs.app-slug }}
@@ -445,7 +445,7 @@ jobs:
           token:     ${{ steps.app.outputs.token }}
 
       - if: steps.write.outcome == 'success'
-        uses: dodi-smart/.github/actions/pr-quiz@v1
+        uses: dodi-smart/.github/actions/pr-quiz@pinned/v1.68.5
         with:
           command: post-record
           head-sha: ${{ steps.render.outputs.head }}
@@ -453,7 +453,7 @@ jobs:
           token:   ${{ steps.app.outputs.token }}
 
       - if: always() && github.event.action == 'labeled'
-        uses: dodi-smart/.github/actions/clear-request-label@v1
+        uses: dodi-smart/.github/actions/clear-request-label@pinned/v1.68.5
         with:
           number: ${{ github.event.pull_request.number }}
           label:  agent:quiz
@@ -493,12 +493,12 @@ jobs:
     outputs:
       status: ${{ steps.grade.outputs.status }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.68.5
         with:
           selector: light
 
       - id: gate
-        uses: dodi-smart/.github/actions/agent-gate@v1
+        uses: dodi-smart/.github/actions/agent-gate@pinned/v1.68.5
         with:
           labels:       ${{ toJson(github.event.issue.labels.*.name) }}
           event-name:   ${{ github.event_name }}
@@ -513,7 +513,7 @@ jobs:
       # properties; an App not granted it yet still gets a token.
       - id: app
         if: steps.gate.outputs.proceed == 'true' && env.HAS_KEY == 'true'
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.68.5
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -521,7 +521,7 @@ jobs:
 
       - id: grade
         if: steps.app.outputs.token != ''
-        uses: dodi-smart/.github/actions/pr-quiz@v1
+        uses: dodi-smart/.github/actions/pr-quiz@pinned/v1.68.5
         with:
           command:         grade
           key:             ${{ secrets.PR_QUIZ_KEY }}
@@ -537,7 +537,7 @@ jobs:
       # rendered body has none, and every reader finds the quiz by it.
       - id: write
         if: steps.grade.outputs.changed == 'true'
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.68.5
         with:
           key:       pr-quiz
           author:    ${{ steps.app.outputs.app-slug }}
@@ -548,7 +548,7 @@ jobs:
 
       # After the body, never before: a record names a body that is there.
       - if: steps.write.outcome == 'success'
-        uses: dodi-smart/.github/actions/pr-quiz@v1
+        uses: dodi-smart/.github/actions/pr-quiz@pinned/v1.68.5
         with:
           command: post-record
           head-sha: ${{ steps.grade.outputs.head }}

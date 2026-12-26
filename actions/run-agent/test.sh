@@ -92,18 +92,20 @@ EOF
 }
 expect "run-agent passes the org's plugins and the agent env, and removes the file after" org_wired
 
-# A repo's own hooks never run in an agent run. Through the flag, because the
-# `settings` input is user settings and a project's value overrides those.
-hooks_off() {
+# A repo's own hooks never run in an agent run, and no subagent runs in the
+# background. Through the flag, because the `settings` input is user settings and
+# a project's value overrides those. Quoted 1: Claude Code's env takes strings.
+flag_settings() {
 python3 - "$ROOT" <<'EOF'
 import json, shlex, sys, yaml
 steps = yaml.safe_load(open(sys.argv[1] + '/actions/run-agent/action.yml'))['runs']['steps']
 call = [s for s in steps if 'claude-code-action@' in str(s.get('uses', ''))][0]['with']
 args = shlex.split(call['claude_args'].split('--allowed-tools')[0])
-assert json.loads(args[args.index('--settings') + 1]) == {'disableAllHooks': True}, args
+assert json.loads(args[args.index('--settings') + 1]) == {
+    'disableAllHooks': True, 'env': {'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS': '1'}}, args
 EOF
 }
-expect "run-agent turns the repo's hooks off with --settings" hooks_off
+expect "run-agent turns the repo's hooks and background tasks off with --settings" flag_settings
 
 # Tag mode compares an issues/labeled label to `label_trigger` (default `claude`),
 # so `agent:triage` skipped itself green. One parse of both files for the wiring.

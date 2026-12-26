@@ -49,6 +49,15 @@
 #   The flag cannot reach managed settings, which is where the org's own hooks
 #   go (agent-hooks, org-hooks.sh).
 #
+#   Claude Code starts subagents in the background by default, and
+#   claude-code-action ends the run at the session's FIRST result, which comes
+#   as soon as the main agent waits for them (anthropics/claude-code-action#1499).
+#   The subagents are dropped, nothing or a placeholder is left behind, and the
+#   step reports success. So the same flag sets
+#   CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: subagents still run in parallel, and
+#   the main agent waits for them inside its turn. It turns off background Bash
+#   commands too, which would not outlive the first result either.
+#
 #   RUNNER_TEMP is outside the checkout on every runner, and Claude Code
 #   refuses a Write call or a Bash `> file` to a path outside its working
 #   directories unless an `Edit` allow rule names it. A headless run cannot
@@ -488,7 +497,7 @@ runs:
         display_report: ${{ inputs.display-report != 'false' }}
         claude_args: >-
           --model ${{ steps.model.outputs.model }}
-          --settings '{"disableAllHooks":true}'
+          --settings '{"disableAllHooks":true,"env":{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS":"1"}}'
           --allowed-tools ${{ inputs.allowed-tools }} ${{ steps.out.outputs.rules }}
           ${{ steps.model.outputs.max-turns != '' && format('--max-turns {0}', steps.model.outputs.max-turns) || '' }}
           ${{ format('--append-system-prompt "{0} {1}"', inputs.house-style, inputs.append-system-prompt) }}

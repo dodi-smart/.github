@@ -367,6 +367,8 @@ jobs:
                 pull request as one comment, and this job FAILS when the file is missing or empty.
                 Your final message goes only to the job summary, which nobody reads, so anything you
                 leave out of the file is lost. Do not open the file with a heading, one is added for you.
+                Write it, and the verdict file below, once, after every agent you started has reported.
+                Never write a placeholder first: other workflows merge on the verdict.
 
                 Do not post the summary comment yourself. Inline comments on the diff are yours to post
                 and are still wanted. The summary is not, because the step that posts the file rewrites
@@ -673,8 +675,9 @@ jobs:
           { read -r verdict; read -r blocking; read -r why; } < <(jq -r '(.verdict // ""),
               ([(.blocking // [])[] | {path: (.path // ""), line: (.line // 0), summary: ((.summary // "") | tostring)}] | tojson),
               (.why // "")' "$RAW" 2>/dev/null || printf '\nnull\n\n')
-          # Only a clean approve is approve.
-          if [ "$verdict" != approve ] || [ "${blocking:-null}" != '[]' ]; then verdict=changes; fi
+          # Only a clean approve from a run that finished is approve. WHY is set
+          # when it did not, and the file may then have been written too early.
+          if [ "$verdict" != approve ] || [ "${blocking:-null}" != '[]' ] || [ -n "${WHY:-}" ]; then verdict=changes; fi
           if [ "${blocking:-null}" = null ] || [ "$blocking" = '[]' ] && [ "$verdict" = changes ]; then
             blocking=$(jq -nc --arg s "${why:-${WHY:-The review asked for changes without naming one.}}" '[{path: "", line: 0, summary: $s}]')
           fi

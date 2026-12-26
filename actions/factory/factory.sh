@@ -277,31 +277,59 @@ skip_reason() {
 # workflow that runs an agent (the ones in this repo
 # that call run-agent, read from the files the action's checkout carries). Of
 # their completed runs created since SINCE (YYYY-MM-DD), only those KEEP, a jq
-# condition on the run, accepts are opened, and of those only jobs with
-# annotations. KEEP may read values the caller passes in the environment
-# through $ENV.
+# condition on the run, accepts are opened. KEEP may read values the caller
+# passes in the environment through $ENV.
+#
+# The runs are opened in GraphQL batches, by the node id of their check suite:
+# GITHUB_TOKEN has 1,000 REST calls an hour for the whole repo, and one call per
+# run plus one per annotated job (runner-report annotates nearly every job) can
+# spend it in one busy month's read. LATEST is what the REST list defaults to: a
+# re-run's newest attempt.
 # ---------------------------------------------------------------------------
+# A query costs about SUITES * JOBS / 100 points, of the 5,000 an hour a workflow's token
+# reported. Agent runs have about five jobs.
+readonly BATCH_SUITES=50 BATCH_JOBS=10 BATCH_NOTES=50
+# shellcheck disable=SC2016  # $ids is a GraphQL variable, not shell
+readonly SUITES_GQL='query($ids:[ID!]!){ nodes(ids:$ids){ ... on CheckSuite{ databaseId
+  checkRuns(first:'"$BATCH_JOBS"', filterBy:{checkType:LATEST}){ pageInfo{ hasNextPage }
+    nodes{ annotations(first:'"$BATCH_NOTES"'){ pageInfo{ hasNextPage } nodes{ title message } } } } } } }'
 notices() {
-  local keep="${2:-true}" wf ids id newest suites s jobs j
+  local keep="${2:-true}" wf ids id newest suites query resp whole s
   wf=$(grep -l 'actions/run-agent' "$HERE"/../../.github/workflows/*.yml 2>/dev/null \
          | sed 's|.*/||; s|\.yml$||' | paste -sd '|' -)
   [ -n "$wf" ] || return 1
   ids=$(gh api --paginate "/repos/$REPO/actions/workflows?per_page=100" --jq '.workflows[].id') || return 1
+  # The check suite of each run to open, by node id.
   suites=$(for id in $ids; do
     newest=$(gh api "/repos/$REPO/actions/workflows/$id/runs?per_page=5") || exit 1
     jq -e --arg wf "$wf" 'any(.workflow_runs[].referenced_workflows[]?;
       .path | test("/\\.github/workflows/(" + $wf + ")\\.yml(@|$)"))' <<<"$newest" >/dev/null || continue
     gh api --paginate "/repos/$REPO/actions/workflows/$id/runs?created=%3E%3D$1&status=completed&exclude_pull_requests=true&per_page=100" \
-      --jq ".workflow_runs[] | select(.conclusion != \"skipped\" and ($keep)) | .check_suite_id" || exit 1
+      --jq ".workflow_runs[] | select(.conclusion != \"skipped\" and ($keep)) | .check_suite_node_id // error(\"no check suite\")" || exit 1
   done) || return 1
-  for s in $suites; do
-    jobs=$(gh api --paginate "/repos/$REPO/check-suites/$s/check-runs?per_page=100" \
-             --jq '.check_runs[] | select((.output.annotations_count // 0) > 0) | .id') || return 1
-    for j in $jobs; do
-      gh api --paginate "/repos/$REPO/check-runs/$j/annotations?per_page=100" \
-        --jq '.[] | select(.title == "Agent run") | .message' || return 1
-    done
-  done | jq -Rc -f "$HERE/../run-agent/notice.jq"
+  jq -Rnc --argjson n "$BATCH_SUITES" --arg q "$SUITES_GQL" '[inputs | select(. != "")]
+    | range(0; length; $n) as $i | {query: $q, variables: {ids: .[$i:$i + $n]}}' <<<"$suites" | while read -r query; do
+    resp=$(gh api graphql --input - <<<"$query") || return 1
+    # Every annotation, or the id of a suite with more jobs or notes than fit,
+    # which is read whole over REST instead. A suite the token cannot see is
+    # null, and .nodes[] of null is an error: it is not a run that spent nothing.
+    resp=$(jq -c '.data.nodes[] | .databaseId as $id | .checkRuns
+      | if any(.pageInfo, .nodes[].annotations.pageInfo; .hasNextPage) then $id // error("no suite id")
+        else .nodes[].annotations.nodes[] end' <<<"$resp") || return 1
+    jq -c 'objects' <<<"$resp"
+    whole=$(jq 'numbers' <<<"$resp")
+    for s in $whole; do suite_annotations "$s" || return 1; done
+  done | jq -r 'select(.title == "Agent run") | .message' | jq -Rc -f "$HERE/../run-agent/notice.jq"
+}
+# suite_annotations SUITE: every annotation of one check suite, over REST: a call
+# for its jobs and one for each annotated job.
+suite_annotations() {
+  local jobs j
+  jobs=$(gh api --paginate "/repos/$REPO/check-suites/$1/check-runs?per_page=100" \
+           --jq '.check_runs[] | select((.output.annotations_count // 0) > 0) | .id') || return 1
+  for j in $jobs; do
+    gh api --paginate "/repos/$REPO/check-runs/$j/annotations?per_page=100" --jq '.[] | {title, message}' || return 1
+  done
 }
 # tally SELECT < NOTICES -> {usd, runs, unpriced, note} over the notices SELECT
 # keeps: usd to the cent, and note the clause that names the unpriced runs, so

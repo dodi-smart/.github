@@ -2007,7 +2007,8 @@ Each run dispatches at most one issue, and the first rule that holds wins:
    so no repo dispatches without a budget. The spend is every `Agent run` notice
    on this month's runs of the repo's agent workflows; an unpriced run (`cost=?`)
    adds nothing, and the reason names how many there were. It is read last,
-   since it opens every such run. A cost breaker never changes a field.
+   since it opens every such run, 50 to a GraphQL query. A cost breaker never
+   changes a field.
 5. **Pick.** The open issue whose `Triage state` is `required-state` (default
    `Plan ready`, as in issue-implement) and whose `Agent mode` is `Autonomous`,
    highest Priority first (Urgent, High, Medium, Low, then unset), then the

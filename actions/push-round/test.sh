@@ -57,14 +57,14 @@ records() { printf '%s' "$1" > "$WORK/records.json"; }
 phase() {
   local kr="origin/main..$BASE" rp="$VERSIONS" lk='npm install --package-lock-only --ignore-scripts'
   [ -z "${MERGE:-}" ] || { kr=''; rp=''; lk=''; }
-  ( cd "$WORK/r" && env -i PATH="$WORK/bin:$PATH" HOME="$WORK" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+  ( cd "$WORK/r" && env -i PATH="${TOKEN:+$WORK/tokbin:}$WORK/bin:$PATH" HOME="$WORK" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
       AUTHOR_NAME="$FIX_NAME" AUTHOR_EMAIL="$FIX_EMAIL" AGENT_EMAILS="$AGENT_EMAILS" \
       ALLOWED="${ALLOWED-true}" DENIED_WHY="${DENIED_WHY:-}" BASE_SHA="$BASE" ROUNDS="${ROUNDS:-0}" MAX_ROUNDS=2 \
       REFUSE_PATHS="${REFUSE:-$LOCKS}" MERGE="${MERGE:-}" KEEP_RANGE="${KEEPR-$kr}" RECORD_PATHS="${RECP-$rp}" RECORDS="$WORK/records.json" \
       LOCK="${LOCK-$lk}" LOCKFILES="$LOCKS" ENV_FILE='' \
       TRAILER_KEY=Deps-Verify-Round RECORD_TRAILER=Deps-Verify-Bump RECORDED="$(sed -n 's/^recorded=//p' "$WORK/out")" \
       HOLD_GATE_FILES="${HOLDGF:-}" HELD_PATCH="$WORK/held.patch" HELD="$(sed -n 's/^held=//p' "$WORK/out")" \
-      HEAD_REF=renovate/x REPO=o/r APP_TOKEN='' GITHUB_OUTPUT="$WORK/out" bash "$HERE/round.sh" "$1" ) >> "$WORK/log" 2>&1
+      HEAD_REF=renovate/x REPO=o/r APP_TOKEN="${TOKEN:-}" GITHUB_OUTPUT="$WORK/out" bash "$HERE/round.sh" "$1" ) >> "$WORK/log" 2>&1
 }
 round() {
   : > "$WORK/out"; : > "$WORK/log"
@@ -99,6 +99,73 @@ expect "and nothing is rewritten"                    test "$(git -C "$WORK/r" re
 repo; commit "$CLAUDE_EMAIL" src/a.ts; commit 'renovate@example.com' src/b.ts
 round
 expect "one stranger among agent commits refuses the round" test "$(refused)" = 'a commit carries another author: renovate@example.com'
+
+# A checkout with git settings of its own: hooks in both places, a file-system
+# monitor and a push URL. Each hook logs that it ran.
+own_settings() {
+  local h
+  mkdir -p "$WORK/r/.git/own"; git init -q --bare "$WORK/own.git"
+  for h in pre-commit commit-msg post-commit reference-transaction pre-push post-rewrite; do
+    printf '#!/bin/sh\necho "%s ${APP_TOKEN:-none}" >> %q\nexit 0\n' "$h" "$WORK/ran" | tee "$WORK/r/.git/own/$h" > "$WORK/r/.git/hooks/$h"
+    chmod +x "$WORK/r/.git/own/$h" "$WORK/r/.git/hooks/$h"
+  done
+  git -C "$WORK/r" config core.hooksPath "$WORK/r/.git/own"
+  git -C "$WORK/r" config core.fsmonitor "$WORK/r/.git/own/pre-commit"
+  git -C "$WORK/r" config "url.$WORK/own.git.pushInsteadOf" "$WORK/origin.git"
+  # A filter and a diff command, for every file.
+  printf '#!/bin/sh\necho "filter ${APP_TOKEN:-none}" >> %q\ncat\n' "$WORK/ran" > "$WORK/r/.git/own/filter"
+  printf '#!/bin/sh\necho "diff ${APP_TOKEN:-none}" >> %q\n' "$WORK/ran" > "$WORK/r/.git/own/diff"
+  chmod +x "$WORK/r/.git/own/filter" "$WORK/r/.git/own/diff"
+  git -C "$WORK/r" config filter.own.clean "$WORK/r/.git/own/filter"
+  git -C "$WORK/r" config filter.own.smudge "$WORK/r/.git/own/filter"
+  git -C "$WORK/r" config diff.external "$WORK/r/.git/own/diff"
+  mkdir -p "$WORK/r/.git/info"; echo '* filter=own' > "$WORK/r/.git/info/attributes"
+  rm -f "$WORK/ran"
+}
+
+"$HERE/__fixtures__/git-to-origin.sh" "$WORK/tokbin" "$WORK/origin.git"
+repo; git -C "$WORK/r" push -q origin renovate/x; commit "$CLAUDE_EMAIL" src/a.ts; own_settings
+TOKEN=tok round
+expect "with a token, the round is pushed"            grep -qx 'pushed=true' "$WORK/out"
+expect "and the branch holds it"                      test "$(git -C "$WORK/origin.git" rev-parse renovate/x)" = "$(git -C "$WORK/r" rev-parse HEAD)"
+expect "none of the checkout's hooks ran"             test ! -e "$WORK/ran"
+expect "and nothing went to its own push URL"        test -z "$(git -C "$WORK/own.git" for-each-ref)"
+expect "the checkout keeps its format and its origin"  test "$(git -C "$WORK/r" config core.repositoryformatversion) $(git -C "$WORK/r" config remote.origin.url)" = "0 $WORK/origin.git"
+rm -rf "$WORK/own.git"
+# The checks read the commits themselves, not a replace ref.
+repo; commit "$CLAUDE_EMAIL" yarn.lock other; other="$(git -C "$WORK/r" rev-parse HEAD)"
+git -C "$WORK/r" reset -q --hard "$BASE"; commit "$CLAUDE_EMAIL" src/a.ts; fine="$(git -C "$WORK/r" rev-parse HEAD)"
+git -C "$WORK/r" reset -q --hard "$other"; git -C "$WORK/r" replace "$other" "$fine"
+round
+expect "a refused path is seen past a replace ref"    test "$(refused)" = 'a commit touched a path it may not: yarn.lock'
+
+# Nor a graft, which would leave a commit out of the log.
+repo; commit 'person@example.com' src/a.ts; commit "$CLAUDE_EMAIL" src/b.ts
+mkdir -p "$WORK/r/.git/info"; echo "$(git -C "$WORK/r" rev-parse HEAD) $BASE" > "$WORK/r/.git/info/grafts"
+round
+expect "every author is seen past a graft"            test "$(refused)" = 'a commit carries another author: person@example.com'
+
+# A refused path is refused under its old name, and as it is written.
+held_test() { repo; commit renovate@example.com "$1" "$(cat "$HERE/__fixtures__/guard/assertion-loosened/before/src/sum.test.ts")"; BASE="$(git -C "$WORK/r" rev-parse HEAD)"; }
+held_test src/held.test.ts
+git -C "$WORK/r" mv src/held.test.ts src/moved.test.ts; commit "$CLAUDE_EMAIL" src/a.ts
+KEEPR='' REFUSE='^src/held\.test\.ts$' round
+expect "renaming a refused path is refused"           test "$(refused)" = 'a commit touched a path it may not: src/held.test.ts'
+held_test 'src/café.test.ts'
+commit "$CLAUDE_EMAIL" 'src/café.test.ts' "$(cat "$WORK/r/src/café.test.ts"; echo '// more')"
+KEEPR='' REFUSE='^src/café\.test\.ts$' round
+expect "a refused path with a non-ASCII name is refused" test "$(refused)" = 'a commit touched a path it may not: src/café.test.ts'
+# The guard reads a test as text, whatever an attribute or a byte in it says.
+held_test src/held.test.ts
+printf '*.test.ts -diff\n' > "$WORK/r/.gitattributes"
+commit "$CLAUDE_EMAIL" src/held.test.ts "$(cat "$HERE/__fixtures__/guard/assertion-loosened/after/src/sum.test.ts")"
+KEEPR='' round
+expect "a test with a -diff attribute is read" test "$(refused)" = 'a round may not weaken a test or touch a gate file: src/held.test.ts: loosens an exact assertion'
+held_test src/held.test.ts
+{ cat "$HERE/__fixtures__/guard/assertion-loosened/after/src/sum.test.ts"; printf '// \000\n'; } > "$WORK/r/src/held.test.ts"
+git -C "$WORK/r" add -A; git -C "$WORK/r" -c user.name=who -c "user.email=$CLAUDE_EMAIL" commit -q -m 'fix: x'
+KEEPR='' round
+expect "and one with a NUL byte"                     test "$(refused)" = 'a round may not weaken a test or touch a gate file: src/held.test.ts: loosens an exact assertion'
 
 # What else the agent signed its commits with is kept, after the round's own.
 # The trailers the loop counts or writes are never the agent's to supply.
@@ -313,6 +380,29 @@ for c in "$FIX"/*/; do
 done
 expect "guard: every fixture ran (at least 20)"     test "$cases" -ge 20
 expect "guard: an unreadable range is not a pass"  bash -c 'cd "$1" && "$2" deadbeef HEAD; [ $? = 2 ]' _ "$WORK/g" "$GUARD"
+# Git quotes a name with a double quote, a backslash or a tab in it.
+raw_repo() {  # raw_repo FILE BEFORE AFTER: FILE goes from BEFORE to AFTER; an empty BEFORE adds it, an empty AFTER deletes it
+  local g=(git -C "$WORK/g" -c user.name=a -c "user.email=$CLAUDE_EMAIL")
+  rm -rf "$WORK/g"; git init -q "$WORK/g"; mkdir -p "$(dirname "$WORK/g/$1")"
+  [ -z "$2" ] || cp "$2" "$WORK/g/$1"
+  "${g[@]}" add -A; "${g[@]}" commit -q --allow-empty -m before; GBASE="$("${g[@]}" rev-parse HEAD)"
+  if [ -n "$3" ]; then cp "$3" "$WORK/g/$1"; else rm "$WORK/g/$1"; fi
+  "${g[@]}" add -A; "${g[@]}" commit -q -m after
+  got="$(cd "$WORK/g" && "$GUARD" "$GBASE" HEAD)"
+}
+LOOSE="$FIX/assertion-loosened"
+for q in 'a"b' 'a\b'; do
+  raw_repo ".github/workflows/$q.yml" '' "$LOOSE/after/src/sum.test.ts"
+  expect "guard: a gate file named $q is one"         test "$got" = ".github/workflows/$q.yml: touches a gate file"
+  raw_repo "src/$q.test.ts" "$LOOSE/before/src/sum.test.ts" ''
+  expect "guard: a deleted test named $q is one"      test "$got" = "src/$q.test.ts: deletes a test file"
+  raw_repo "src/$q.test.ts" "$LOOSE/before/src/sum.test.ts" "$LOOSE/after/src/sum.test.ts"
+  expect "guard: a loosened test named $q is one"     test "$got" = "src/$q.test.ts: loosens an exact assertion"
+done
+raw_repo $'.github/workflows/a\tb.yml' '' "$LOOSE/after/src/sum.test.ts"
+expect "guard: a tab in a name stays escaped"         test "$got" = '.github/workflows/a\tb.yml: touches a gate file'
+expect "raw-paths: a plain name, a space and a field are left alone" \
+  test "$(printf 'R100\ta b\tc.ts\n' | "$HERE/raw-paths.sh")" = $'R100\ta b\tc.ts'
 tree_repo "$FIX/workflow-edited"
 expect "guard: --allow exempts a gate file" \
   bash -c 'cd "$1" && "$2" --allow "^\.github/workflows/" "$3" HEAD' _ "$WORK/g" "$GUARD" "$GBASE"
@@ -443,6 +533,9 @@ expect "record: an author refusal has its kind and no rules" test "$(recq '.kind
 repo; commit "$CLAUDE_EMAIL" src/a.ts
 round 2
 expect "record: the cap names the round it would have been" test "$(recq '.kind,.round' | paste -sd ' ' -)" = 'cap 3'
+repo; mkdir -p "$WORK/r/a\"b"; commit "$CLAUDE_EMAIL" 'a"b/yarn.lock'
+round
+expect "a refused path under a quoted name is refused"    test "$(recq .kind)" = refuse-path
 repo; commit "$CLAUDE_EMAIL" yarn.lock
 round
 expect "record: a refused path is its own kind"           test "$(recq .kind)" = refuse-path

@@ -190,8 +190,10 @@ extract() {
         elif $n >= 4 then "moderate"
         elif $n > 0 then "low"
         else "none" end;
+    # Never empty: read splits on tabs and would shift every later field.
+    def known: if . == null or . == "" then "?" else . end;
     .results[]?.packages[]? | .package as $p | .groups[]?
-    | [ ($p.name // "?"), ($p.version // "?"), ($p.ecosystem // "?"),
+    | [ ($p.name | known), ($p.version | known), ($p.ecosystem | known),
         (.ids | join(",")), ((.ids + (.aliases // [])) | unique | join(" ")),
         band, (.max_severity // "") ]
     | @tsv' "$1"

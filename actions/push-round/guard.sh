@@ -182,7 +182,11 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/guard.XXXXXX") || exit 2
 trap 'rm -rf "$work"' EXIT
 
 # Paths, with renames found, so a moved test is judged by where it went.
-git -c core.quotePath=false diff -M --name-status "$BASE" "$HEAD" > "$work/status" || exit 2
+RAW_PATHS="$(dirname "${BASH_SOURCE[0]}")/raw-paths.sh"
+# shellcheck source=/dev/null  # hk lints the files in batches
+. "$RAW_PATHS" || exit 2
+git -c core.quotePath=false diff -M --name-status "$BASE" "$HEAD" > "$work/quoted" || exit 2
+"$RAW_PATHS" < "$work/quoted" > "$work/status" || exit 2
 deleted=$'\n'
 while IFS=$'\t' read -r st a b; do
   [ -n "$st" ] || continue
@@ -203,13 +207,14 @@ done < "$work/status"
 
 # Every changed line, by the file it is in now. Headers come before a file's
 # first @@ and never after it, so a removed line that starts with `--` is
-# still content.
-git -c core.quotePath=false diff -M --unified=0 --no-color --no-ext-diff "$BASE" "$HEAD" > "$work/diff" || exit 2
+# still content. --text and --no-textconv: an attribute or a stray NUL would
+# otherwise turn a file's changes into one "Binary files differ" line.
+git -c core.quotePath=false diff -M --unified=0 --no-color --no-ext-diff --no-textconv --text "$BASE" "$HEAD" > "$work/diff" || exit 2
 mkdir -p "$work/f"
-awk -v dir="$work/f" '
+LC_ALL=C awk -v dir="$work/f" "$RAW_PATH_AWK"'
   /^diff --git / { inhunk = 0; path = ""; next }
-  !inhunk && /^\+\+\+ / { p = substr($0, 5); if (p != "/dev/null") { sub(/^b\//, "", p); path = p }; next }
-  !inhunk && /^--- / { p = substr($0, 5); if (p != "/dev/null") { sub(/^a\//, "", p); path = p }; next }
+  !inhunk && /^\+\+\+ / { p = raw(substr($0, 5)); if (p != "/dev/null") { sub(/^b\//, "", p); path = p }; next }
+  !inhunk && /^--- / { p = raw(substr($0, 5)); if (p != "/dev/null") { sub(/^a\//, "", p); path = p }; next }
   /^@@/ { inhunk = 1; if (!(path in id)) { id[path] = ++n; print path > (dir "/" n ".path") }; next }
   inhunk && /^\+/ { print substr($0, 2) > (dir "/" id[path] ".add"); next }
   inhunk && /^-/  { print substr($0, 2) > (dir "/" id[path] ".del"); next }

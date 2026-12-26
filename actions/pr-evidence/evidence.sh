@@ -274,7 +274,7 @@ substantive() {
         # Diverged (a rebase) or unreadable: the size of the whole change, then
         # and now. Now is read only here, so an ordinary push costs one call.
         local to_size="${TO_SIZE:-}"
-        [ -n "$to_size" ] || [ -z "${PR:-}" ] || to_size=$(size 2>/dev/null || echo 0)
+        [ -n "$to_size" ] || [ -z "${PR:-}" ] || to_size=$(size 2>/dev/null) || to_size=0
         n=$(( ${to_size:-0} - ${FROM_SIZE:-0} )); n=${n#-}
         [ "$status" != error ] || echo "::warning::the compare from ${FROM:0:7} could not be read; the change size decides." ;;
     esac
@@ -334,7 +334,8 @@ guide-plan() {
 # ask: whether to request the review team now, from state, so a dropped
 # ready-for-review run is made up by the next one. Once per pull request: not
 # when the index records the request, the team is already requested, or a
-# reviewer other than the author already reviewed (one read, and only then).
+# person other than the author already reviewed (one read, and only then; an
+# agent's review is not a person's).
 # Outputs ask, and record: true when the index should note the team as asked.
 ask() {
   local team="${TEAM:-}" st="${STATE:-}" n
@@ -347,11 +348,17 @@ ask() {
     out ask false; out record true; echo "review team: $team is already requested"; return 0
   fi
   if n=$(gh api "/repos/${REPO:?}/pulls/${PR:?}/reviews?per_page=100" 2>/dev/null \
-         | jq --arg a "$(jq -r .user.login "$PR_PATH")" '[.[] | select(.user.login != $a)] | length') \
+         | jq --arg a "$(jq -r .user.login "$PR_PATH")" '[.[] | select(.user.login != $a and .user.type != "Bot")] | length') \
      && [ "${n:-0}" -gt 0 ]; then
     out ask false; out record true; echo "review team: already reviewed"; return 0
   fi
   out ask true; out record false; echo "review team: ask $team"
+}
+# guide_text: the guide's Markdown as a comment may carry it, whole lines up to
+# 40,000 characters, since a comment over GitHub's limit is refused and the
+# index then never says the guide is written.
+guide_text() {
+  cut -c1-40000 "$GUIDE_MD_PATH" | awk '{ n += length($0) + 1 } n <= 40001' | sed 's/<!--/<!‐-/g'
 }
 # The review guide's row of the index, from the state alone: the index
 # writes it and the guide job splices it, so both say the same.
@@ -383,7 +390,7 @@ index() {
   fi
   local guide_md=''
   if [ -n "${GUIDE_MD_PATH:-}" ] && [ -s "$GUIDE_MD_PATH" ]; then
-    guide_md=$(cut -c1-40000 "$GUIDE_MD_PATH" | sed 's/<!--/<!‐-/g')
+    guide_md=$(guide_text)
   elif [ -n "${INDEX_PATH:-}" ] && [ -s "$INDEX_PATH" ]; then
     guide_md=$(awk '$0 == "<!-- guide:end -->" { on = 0 } on { print } $0 == "<!-- guide:start -->" { on = 1 }' "$INDEX_PATH")
   fi
@@ -431,7 +438,7 @@ splice() {
   local state="${STATE:-}" md=''
   [ -n "$state" ] || state='{}'
   if [ -n "${GUIDE_MD_PATH:-}" ] && [ -s "$GUIDE_MD_PATH" ]; then
-    md=$(cut -c1-40000 "$GUIDE_MD_PATH" | sed 's/<!--/<!‐-/g')
+    md=$(guide_text)
   fi
   local body=''
   if [ -n "${INDEX_PATH:-}" ] && [ -s "$INDEX_PATH" ]; then
@@ -469,7 +476,7 @@ record() {
   local pr statuses
   pr=$(cat "${PR_PATH:?}")
   statuses="${STATUSES:-}"
-  [ -n "$statuses" ] || statuses=$("$HERE/../merge-gate/statuses.sh" read "${REPO:?}" "$(jq -r .head.sha <<<"$pr")")
+  [ -n "$statuses" ] || statuses=$("$HERE/../merge-gate/statuses.sh" read "${REPO:?}" "$(jq -r .head.sha <<<"$pr")") || statuses=null
   # shellcheck disable=SC2016
   jq -rn --argjson pr "$pr" --argjson st "${STATE:-{\}}" --arg level "${LEVEL:-}" --arg reasons "${REASONS:-}" \
          --argjson cl "${CHECKLIST:-null}" --argjson quiz "${QUIZ:-null}" --argjson smoke "${SMOKE:-null}" \
@@ -490,8 +497,9 @@ record() {
       "",
       "## Verdicts",
       "",
-      (([$statuses[] | select($app != "" and .creator == $app and .context != "quiz / record")] | group_by(.context) | map(max_by(.id))) as $v
-       | if $v == [] then "None from the org App." else ($v[] | "- `\(.context)`: \(.state)") end),
+      (if $statuses == null then "The verdicts could not be read." else
+       ([$statuses[] | select($app != "" and .creator == $app and .context != "quiz / record")] | group_by(.context) | map(max_by(.id))) as $v
+       | if $v == [] then "None from the org App." else ($v[] | "- `\(.context)`: \(.state)") end end),
       "",
       "## Smoke test",
       "",

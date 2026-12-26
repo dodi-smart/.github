@@ -241,6 +241,8 @@ same "already requested: recorded, no read" "$(ak core '{}')" 'false true 0'
 printf '%s' '{"user":{"login":"amy"},"requested_teams":[]}' > "$WORK/pr.json"
 stub /repos/o/r/pulls/7/reviews '[{"user":{"login":"amy"}}]'
 same "the author's own review does not count" "$(ak core '{}')" 'true false 1'
+stub /repos/o/r/pulls/7/reviews '[{"user":{"login":"app[bot]","type":"Bot"}}]'
+same "an agent's review is not a person's"   "$(ak core '{}')" 'true false 1'
 stub /repos/o/r/pulls/7/reviews '[{"user":{"login":"bob"}}]'
 same "reviewed already: recorded, not asked" "$(ak core '{}')" 'false true 1'
 
@@ -302,6 +304,10 @@ run env STATE="$NEW" LEVEL=L2 INDEX_PATH="$WORK/now2.md" GUIDE_MD_PATH="$WORK/g2
 same "a second splice replaces the Markdown" "$(grep -c '^## New guide$' "$WORK/sp2.md") $(grep -c '^## Newer$' "$WORK/sp2.md") $(grep -c '<details>' "$WORK/sp2.md")" '0 1 1'
 grep -v 'New\|Newer' "$WORK/sp.md" > "$WORK/a"; grep -v 'New\|Newer' "$WORK/sp2.md" > "$WORK/b"
 same "and changes nothing else"             "$(cmp -s "$WORK/a" "$WORK/b" && echo same)" same
+# A comment holds 65,536 characters, so a long guide is cut to whole lines.
+for ((i = 0; i < 1000; i++)); do printf 'line %03d %090d\n' "$i" 0; done > "$WORK/g-long.md"
+run env STATE="$NEW" LEVEL=L2 INDEX_PATH="$WORK/now2.md" GUIDE_MD_PATH="$WORK/g-long.md" "$E" splice; cp "$WORK/log" "$WORK/sp-long.md"
+same "a long guide is cut to fit a comment"  "$([ "$(wc -c < "$WORK/sp-long.md")" -lt 45000 ] && grep -cE '^line [0-9]{3} 0{90}$' "$WORK/sp-long.md")" 400
 run env STATE='{"guide":{"head":"abcdef0123","url":"https://g/2","failed":"feedface00"}}' LEVEL=L2 INDEX_PATH="$WORK/now2.md" GUIDE_MD_PATH="$WORK/none.md" "$E" splice
 same "a failed guide keeps the last one's Markdown" "$(grep -c '^## New guide$' "$WORK/log") $(grep -c '<details>' "$WORK/log") $(grep -c 'could not be written' "$WORK/log")" '1 1 1'
 run env STATE="$NEW" LEVEL=L2 INDEX_PATH="$WORK/none.md" GUIDE_MD_PATH="$WORK/g2.md" "$E" splice
@@ -324,6 +330,9 @@ same "the checklist's count and open items" "$(grep -c '^9 of 10 ticked; open: s
 same "who submitted each section"           "$(grep -c '^| author | @alice, 18.12.2026 |$' "$WORK/record.md") $(grep -c '^| reviewer | _not submitted_ |$' "$WORK/record.md")" '1 1'
 same "the quiz and its attempts"            "$(grep -c '^passed, generation 1, attempt 2 of 2, by @bob.$' "$WORK/record.md") $(grep -c '^- generation 1, attempt' "$WORK/record.md")" '1 2'
 same "the smoke result"                     "$(grep -c '^S3 pass, on the merged tree' "$WORK/record.md")" 1
+mkdir -p "$WORK/down"; printf '#!/bin/sh\nexit 1\n' > "$WORK/down/gh"; chmod +x "$WORK/down/gh"
+env PATH="$WORK/down:$PATH" PR_PATH="$WORK/pr.json" REPO=o/r LEVEL=L1 APP_LOGIN='app[bot]' "$E" record > "$WORK/record.md"
+same "unread verdicts are not \"none\""     "$(sed -n '/^## Verdicts/{n;n;p;}' "$WORK/record.md")" 'The verdicts could not be read.'
 
 printf '%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

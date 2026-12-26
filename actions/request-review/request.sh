@@ -17,7 +17,8 @@ if [ -z "${GH_TOKEN:-}" ]; then
   exit 0
 fi
 # The context and its creator are the contract; see the README's Review verdict section.
-verdict=$("$HERE/../merge-gate/statuses.sh" read "$REPO" "$SHA" | "$HERE/../merge-gate/statuses.sh" app 'review / verdict' "${APP_BOT:-}")
+# Statuses that cannot be read count as none: a second review costs less than none.
+verdict=$({ "$HERE/../merge-gate/statuses.sh" read "$REPO" "$SHA" || true; } | "$HERE/../merge-gate/statuses.sh" app 'review / verdict' "${APP_BOT:-}")
 if [ -n "$verdict" ]; then
   echo "review / verdict ($verdict) from $APP_BOT already on $SHA"
   exit 0

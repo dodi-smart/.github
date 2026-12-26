@@ -4,8 +4,9 @@
 # "which status counts" is decided in one place.
 #
 #   statuses.sh read REPO SHA        -> the commit's statuses as a JSON array of
-#                                       {context, state, creator, id}; [] when
-#                                       they cannot be read
+#                                       {context, state, creator, id}; [] and
+#                                       exit 1 when they cannot be read, so a
+#                                       caller tells that from "none"
 #   statuses.sh app CONTEXT LOGIN    -> (statuses on stdin) the state of the
 #                                       newest status LOGIN posted for CONTEXT,
 #                                       or nothing
@@ -18,7 +19,7 @@ set -euo pipefail
 case "${1:-}" in
   read)
     out=$(gh api "/repos/$2/commits/$3/statuses?per_page=100" --paginate \
-            --jq '.[] | {context, state, creator: .creator.login, id}' 2>/dev/null | jq -cs . 2>/dev/null) || out='[]'
+            --jq '.[] | {context, state, creator: .creator.login, id}' 2>/dev/null | jq -cs . 2>/dev/null) || { echo '[]'; exit 1; }
     printf '%s\n' "${out:-[]}" ;;
   app)
     # shellcheck disable=SC2016

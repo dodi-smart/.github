@@ -89,6 +89,23 @@ exp() { UPDATED="$1" NOW="$2" TIMEOUT_MINUTES="$3" "$HERE/verdict.sh" expired; }
 check 'a request exactly at the timeout expires' test "$(exp 2026-11-12T08:00:00Z 2026-11-12T12:00:00Z 240)" = true
 check 'a request inside the timeout waits' test "$(exp 2026-11-12T08:00:01Z 2026-11-12T12:00:00Z 240)" = false
 
+echo 'sweep'
+mkdir -p "$WORK/bin"
+cat > "$WORK/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$CALLS"
+q=.; for ((i = 1; i <= $#; i++)); do [ "${!i}" != --jq ] || { j=$((i + 1)); q="${!j}"; }; done
+case "$*" in
+  *"/issues?"*) jq -r "$q" <<<'[{"number":3,"pull_request":{},"labels":[{"name":"agent:judge"}]},{"number":4,"pull_request":{},"labels":[{"name":"agent:judge"},{"name":"agent:no-touch"}]},{"number":5,"labels":[]}]' ;;
+  *"/pulls/"*) echo "sha${*: -3:1}" | tr -dc 'a-z0-9\n' ;;
+  *"/status "*) jq -r "$q" <<<'{"statuses":[{"context":"judge / verdict","state":"pending","updated_at":"2026-01-01T00:00:00Z"}]}' ;;
+esac
+STUB
+chmod +x "$WORK/bin/gh"
+CALLS="$WORK/calls" PATH="$WORK/bin:$PATH" GH_TOKEN=t REPO=o/r MODE=timeout TIMEOUT_MINUTES=240 JUDGE_LOGIN="$JUDGE" "$HERE/verdict.sh" run > "$WORK/log" 2>&1
+check 'a request that waited too long ends in error' grep -q 'state=error' "$WORK/calls"
+check 'a pull request with agent:no-touch is left alone' bash -c 'grep -q "/pulls/3 " "$1" && ! grep -q "/pulls/4 " "$1"' _ "$WORK/calls"
+
 echo
 echo "judge-verdict: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

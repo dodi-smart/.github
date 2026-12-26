@@ -239,12 +239,15 @@ jobs:
           set +e
           set -uo pipefail
           runs=$(gh api "/repos/$REPO/commits/$SHA/check-runs?per_page=100" \
-                 --jq '[.check_runs[] | {name, conclusion, id}]' 2>/dev/null || echo '[]')
+                 --jq '[.check_runs[] | {name, conclusion, id}]' 2>/dev/null) || {
+            echo "summary=The CI state of this PR could not be read." >> "$GITHUB_OUTPUT"
+            echo "the check runs could not be read"; exit 0
+          }
           failed=$(jq -c '[.[] | select(.conclusion == "failure" or .conclusion == "timed_out")]' <<<"$runs")
           n=$(jq 'length' <<<"$failed" 2>/dev/null || echo 0)
 
           if [ "${n:-0}" = "0" ]; then
-            echo "summary=CI on this PR is green." >> "$GITHUB_OUTPUT"
+            echo "summary=No check on this PR has failed. Some may still be running." >> "$GITHUB_OUTPUT"
             echo "no failing checks"; exit 0
           fi
 

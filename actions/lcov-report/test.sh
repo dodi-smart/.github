@@ -45,7 +45,7 @@ printf 'SF:src/types.ts\nLF:0\nLH:0\nend_of_record\nSF:src/a.ts\nLF:10\nLH:8\nen
 run() {
   OUTS="$WORK/out"; MD="$WORK/report.md"
   : > "$OUTS"; rm -f "$MD"
-  LCOV_FILE="$2" CHANGED_FILES="$3" MIN_OVERALL="$4" MIN_CHANGED="$5" ROOT="${6:-}" \
+  LCOV_FILE="$2" CHANGED_FILES="$3" MIN_OVERALL="$4" MIN_CHANGED="$5" ROOT="${6:-}" COMPLETE="${COMPLETE:-true}" \
     OUT="$MD" GITHUB_OUTPUT="$OUTS" "$SCRIPT" > "$WORK/log" 2>&1
 }
 out() { grep "^$1=" "$OUTS" | head -1 | cut -d= -f2-; }
@@ -127,6 +127,12 @@ expect_md "pipes and backticks are stripped from names" '| `src/weird.ts` | 1 / 
 mkdir "$WORK/dl"; cp "$WORK/multi.info" "$WORK/dl/whatever.info"
 run x "$WORK/dl/*" "" 0 0
 expect "a glob finds the report" overall 80.0
+
+# Part of the list cannot show the floor is met.
+COMPLETE=false run x "$WORK/multi.info" 'src/a.ts' 0 50
+expect "an incomplete file list fails a changed floor" failed "the changed files could not be listed in full, so the 50% changed-file minimum cannot be checked"
+COMPLETE=false run x "$WORK/multi.info" 'src/a.ts' 50 0
+expect "and nothing else"                      failed ""
 
 # A missing file is an error, not a pass.
 if OUT="$WORK/m.md" LCOV_FILE="$WORK/nope.info" GITHUB_OUTPUT="$WORK/o" "$SCRIPT" >/dev/null 2>&1; then

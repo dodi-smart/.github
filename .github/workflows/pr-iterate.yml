@@ -673,9 +673,10 @@ jobs:
 
       # Only this step pushes: one commit with a Factory-Round trailer, refused
       # on a holdout edit, a stranger's commit, the cap, or a moved branch. It
-      # mints the App token itself, after its checks.
+      # mints the App token itself, after its checks. Never without the holdout
+      # list: a list that could not be read would refuse nothing.
       - id: push
-        if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.holdout.outcome == 'success' }}
         uses: dodi-smart/.github/actions/push-round@v1
         with:
           base-sha:     ${{ steps.facts.outputs.base-sha }}
@@ -717,10 +718,12 @@ jobs:
           # Why the agent did not start or stopped without a result, from
           # run-agent. Empty for a run that finished normally.
           AGENT_WHY: ${{ steps.agent.outputs.why }}
+          HOLDOUT: ${{ steps.holdout.outcome }}
           RUN:     ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
           why="${REFUSED:-${AGENT_WHY:-the agent committed nothing}}"
+          [ "$HOLDOUT" != failure ] || why='the holdout list could not be read'
           # The reason quotes paths and authors the agent chose: an HTML
           # comment opener in it is escaped, so it cannot forge a record.
           why=$(printf '%s' "$why" | sed 's/<!--/\&lt;!--/g')

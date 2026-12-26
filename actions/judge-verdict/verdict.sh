@@ -141,9 +141,10 @@ run() {
     timeout)
       local n sha st upd
       NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-      # Open PRs carrying the request; the issues endpoint filters by label.
+      # Open PRs carrying the request; the issues endpoint filters by label. One a
+      # person froze is left as it is, as the workflow's `if:` does for an event.
       for n in $(gh api --paginate "/repos/$REPO/issues?state=open&labels=$LABEL&per_page=100" \
-                   --jq '.[] | select(.pull_request) | .number'); do
+                   --jq '.[] | select(.pull_request and all(.labels[]; .name != "agent:no-touch")) | .number'); do
         sha=$(gh api "/repos/$REPO/pulls/$n" --jq .head.sha)
         read -r st upd < <(gh api "/repos/$REPO/commits/$sha/status" \
           --jq "[.statuses[] | select(.context == \"$CONTEXT\")][0] | \"\(.state // \"none\") \(.updated_at // \"\")\"")

@@ -338,7 +338,8 @@ runs:
           exit 0
         fi
         blocked=0
-        for sha in $(git rev-list "$BASE".."$HEAD"); do
+        shas=$(git rev-list "$BASE".."$HEAD") || { echo "::error::could not list the commits from $BASE to $HEAD"; exit 1; }
+        for sha in $shas; do
           subject=$(git log -1 --format=%s "$sha")
           # Merge commits touch paths their author never edited.
           if [ "$(git rev-list --parents -n 1 "$sha" | wc -w)" -gt 2 ]; then
@@ -350,7 +351,9 @@ runs:
           if "$ACTION_PATH/release-commit.sh" "$sha"; then
             echo "skip (release) $sha $subject"; continue
           fi
-          git show --name-only --format= "$sha" > "$RUNNER_TEMP/paths.txt"
+          # --no-renames and unquoted, so a guarded file's old path is listed as written.
+          git -c core.quotePath=false show --name-only --no-renames --format= "$sha" \
+            | "$ACTION_PATH/../push-round/raw-paths.sh" > "$RUNNER_TEMP/paths.txt" || { echo "::error::could not list the paths of $sha"; exit 1; }
           git log -1 --format=%B "$sha" > "$RUNNER_TEMP/msg.txt"
           if reason=$("$zavet" gate --paths-from "$RUNNER_TEMP/paths.txt" \
                         --message-file "$RUNNER_TEMP/msg.txt" --guards-only 2>&1); then

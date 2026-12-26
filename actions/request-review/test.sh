@@ -19,7 +19,7 @@ cat > "$WORK/bin/gh" <<'STUB'
 echo "$*" >> "$STUB_CALLS"
 case "$*" in
   *labels*) ;;
-  */statuses*) jq -c '.[]' <<<"$STUB_STATUSES" ;;
+  */statuses*) [ -z "${STUB_FAIL:-}" ] || exit 1; jq -c '.[]' <<<"$STUB_STATUSES" ;;
 esac
 STUB
 chmod +x "$WORK/bin/gh"
@@ -45,6 +45,7 @@ expect "and agent:review is applied"              labelled
 expect "another context from the App is no verdict" \
   test "$(rr '[{"context":"judge / verdict","state":"success","creator":"app[bot]","id":1}]')" = true
 expect "with no App login no verdict counts"      test "$(rr "[$(v success 'app[bot]')]" APP_BOT='')" = true
+expect "unread statuses: a review is requested"   test "$(rr '[]' STUB_FAIL=1)" = true
 expect "with no App token nothing is requested"   test "$(rr '[]' GH_TOKEN='')" = false
 expect "and gh is never called"                   test ! -s "$WORK/calls"
 

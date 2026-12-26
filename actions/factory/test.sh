@@ -59,8 +59,8 @@ commit() {  # commit EMAIL FILE [SUBJECT] [TRAILERS]: TRAILERS is a paragraph of
 }
 push() {   # push ROUND [SUBJECT]
   : > "$WORK/out"
-  ( cd "$WORK/r" && env -i PATH="$PATH" HOME="$WORK" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
-      BASE_SHA="$BASE" ROUND="$1" MAX_ROUNDS=3 HEAD_REF=feat/1-x REPO=o/r APP_TOKEN='' ISSUE=1 \
+  ( cd "$WORK/r" && env -i PATH="${TOKEN:+$WORK/tokbin:}$PATH" HOME="$WORK" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+      BASE_SHA="$BASE" ROUND="$1" MAX_ROUNDS=3 HEAD_REF=feat/1-x REPO=o/r APP_TOKEN="${TOKEN:-}" ISSUE=1 \
       SUBJECT="${2:-}" AGENT_EMAILS='' GITHUB_OUTPUT="$WORK/out" bash "$F" push ) > "$WORK/log" 2>&1
 }
 msg() { git -C "$WORK/r" log -1 --format=%B; }
@@ -73,8 +73,27 @@ expect "round 0 is one commit"                test "$(git -C "$WORK/r" rev-list 
 expect "with the validated subject"           test "$(git -C "$WORK/r" log -1 --format=%s)" = 'feat(export): add csv export'
 expect "and the round and issue trailers"     bash -c 'grep -q "^Factory-Round: 0$" <<<"$1" && grep -q "^Factory-Issue: 1$" <<<"$1"' _ "$(msg)"
 expect "authored as the factory identity"     test "$(git -C "$WORK/r" log -1 --format='%an <%ae>')" = "claude[bot] <$AGENT>"
+
 expect "round 0 may write the holdout"        bash -c '! grep -q "holdout" "$1"' _ "$WORK/out"
 expect "with no App token it stops before any push" test "$(val refused)" = 'GH_APP_CLIENT_ID is not set, and a GITHUB_TOKEN push starts no checks'
+
+# With a token round 0 is pushed through push-round's clean-git.sh, whose test
+# covers the rest.
+"$HERE/../push-round/__fixtures__/git-to-origin.sh" "$WORK/tokbin" "$WORK/origin.git"
+repo; commit "$AGENT" src/a.ts
+for h in post-commit reference-transaction pre-push; do
+  printf '#!/bin/sh\necho "%s ${APP_TOKEN:-none}" >> %q\n' "$h" "$WORK/ran" > "$WORK/r/.git/hooks/$h"; chmod +x "$WORK/r/.git/hooks/$h"
+done
+TOKEN=tok push 0 'feat: add a thing'
+expect "round 0 is pushed with a token"       test "$(git -C "$WORK/origin.git" rev-parse feat/1-x)" = "$(git -C "$WORK/r" rev-parse HEAD)"
+expect "and none of the checkout's hooks ran" test ! -e "$WORK/ran"
+repo; commit "$AGENT" src/a.ts; git -C "$WORK/origin.git" branch feat/1-x main
+TOKEN=tok push 0 'feat: add a thing'
+expect "a branch that exists is refused"      test "$(val refused)" = 'branch feat/1-x already exists'
+repo; commit "$AGENT" src/a.ts; mv "$WORK/origin.git" "$WORK/gone.git"
+TOKEN=tok push 0 'feat: add a thing'
+expect "a remote that cannot be read fails"   bash -c '! grep -q "^pushed=true" "$1" && ! grep -q "^refused=" "$1"' _ "$WORK/out"
+mv "$WORK/gone.git" "$WORK/origin.git"
 
 # Round 0 passes push-round's test-weakening guard too. Its own issue's list
 # is the one gate file it may write; another issue's list, or a deleted test,
@@ -171,6 +190,11 @@ holdout_repo; git -C "$WORK/r" rm -q 'test/b(1).test.ts'; git -C "$WORK/r" -c us
 expect "deleting a holdout test is refused, with ( ) read literally" grep -qF 'test/b(1).test.ts' <<<"$(round)"
 holdout_repo; commit "$AGENT" .factory/holdout.d/1 'fix: shorter list'
 expect "editing the holdout list is refused"  grep -q '.factory/holdout.d/1' <<<"$(round)"
+# The list is read from the commit itself, and a list that cannot be read fails.
+holdout_repo; commit "$AGENT" test/a.test.ts 'fix: relax the test'
+git -C "$WORK/r" replace "$BASE" "$(git -C "$WORK/r" rev-parse "$BASE^")"
+expect "the list is seen past a replace ref"  grep -q 'test/a.test.ts' <<<"$(round)"
+expect "a base that cannot be read fails"     bash -c 'cd "$1" && ! BASE_SHA=deadbeef ISSUE=1 GITHUB_OUTPUT=/dev/null bash "$2" holdout' _ "$WORK/r" "$F"
 holdout_repo; commit "$AGENT" test/a.test.tsx 'fix: a sibling'
 expect "a file that only starts like a holdout path is not refused" test -z "$(round)"
 repo; commit "$AGENT" src/a.ts
@@ -235,7 +259,7 @@ mkdir -p "$WORK/bin"
 cat > "$WORK/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 # gh api [flags] PATH [--jq EXPR]: print the canned body for PATH through jq.
-path=''; jqx='.'; paged=''
+path=''; jqx='.'
 while [ $# -gt 0 ]; do
   case "$1" in
     api) ;;
@@ -248,7 +272,7 @@ while [ $# -gt 0 ]; do
              query=*'issues(states'*)       path="graphql-issues" ;;
              query=*'pullRequests(states'*) path="graphql-prs" ;;
            esac; shift ;;
-    --paginate) paged=1 ;;
+    --paginate) ;;
     graphql) path=graphql ;;
     *) [ -z "$path" ] && path="$1" ;;
   esac
@@ -288,9 +312,13 @@ if [ -f "$f.1" ]; then
   f="$f.$n"
 fi
 [ -f "$f" ] || exit 1
-# A list of runs costs a call for each 100, so the calls after the first are logged too.
-if [ -n "$paged" ] && [[ "$path" = */runs\?* ]]; then
-  for ((n = $(jq '.workflow_runs | length' "$f"); n > 100; n -= 100)); do printf '%s\n' "$path" >> "$STUB_API/.calls"; done
+# A list of runs by date, as GitHub serves it: the runs of those days, their whole
+# count, and one page of at most 100, with nothing past the first 1,000.
+if [[ "$path" =~ /runs\?created=([0-9-]+)\.\.([0-9-]+)\&.*\&page=([0-9]+)$ ]]; then
+  jq -c --arg a "${BASH_REMATCH[1]}" --arg b "${BASH_REMATCH[2]}" --argjson p "${BASH_REMATCH[3]}" \
+    '[.workflow_runs[] | select((.created_at // $a)[:10] | . >= $a and . <= $b)]
+     | {total_count: length, workflow_runs: .[:1000][($p - 1) * 100:$p * 100]}' "$f"
+  exit
 fi
 # A `labels=` query keeps the items carrying that label, as GitHub does.
 label=$(printf '%s' "$path" | grep -oE '[?&]labels=[^&]*' | sed 's/^.labels=//' || true)
@@ -483,6 +511,8 @@ TYPE=Bug JUDGE=failure scenario 'Autonomous Low Low' 'completed success' 'succes
 expect "the judge's changes start a fix round" test "$(decide)" = fix-review
 TYPE=Bug JUDGE=failure scenario 'Autonomous Low Low' 'completed success' 'success' false '["agent:iterate"]' 3
 expect "the judge's changes after 3 rounds give up" test "$(decide)" = give-up
+TYPE=Bug JUDGE=failure scenario 'Autonomous Low Low' 'completed success' 'success' false '["agent:iterate"]' 1; spend
+expect "the judge's changes at the cost cap give up" test "$(COST=20 decide) $(val breaker)" = 'give-up cost'
 TYPE=Bug JUDGE=error scenario 'Autonomous Low Low' 'completed success' 'success'
 expect "a judge that timed out hands off"     test "$(decide)" = handoff
 TYPE=Bug scenario 'Autonomous Medium Medium' 'completed success' 'success'
@@ -522,6 +552,15 @@ scenario 'Autonomous Low Low' 'completed success' 'success'
 rm "$WORK/api/graphql-issue"
 expect "unreadable fields are draft, never land" test "$(decide)" = handoff
 
+# A read that fails is not a clean answer: the loop waits for the next event.
+scenario 'Autonomous Low Low' 'completed success' 'success'; rm "$WORK/api/_repos_o_r_issues_1_labels"
+expect "an issue whose labels cannot be read stops" test "$(decide): $(val reason)" = 'stop: could not read the labels of issue #1'
+scenario 'Autonomous Low Low' 'completed failure' '' false '["agent:iterate"]' 3; rm "$WORK/api/_repos_o_r_pulls_5_commits"
+expect "unread commits are not zero rounds"   test "$(decide): $(val reason)" = 'stop: could not read the commits of #5'
+scenario 'Autonomous Low Low' 'completed failure' '' true; rm "$WORK/api/_repos_o_r_commits_abc_check-runs"
+expect "a draft whose checks cannot be read is not marked ready" test "$(decide): $(val reason)" = 'stop: could not read PR Checks on abc'
+scenario 'Autonomous Low Low' 'completed success' 'failure'; rm "$WORK/api/_repos_o_r_commits_abc_statuses"
+expect "unread statuses are not a missing review" test "$(decide): $(val reason)" = 'stop: could not read the statuses of abc'
 # A conflicted PR is judged before its checks. Only `dirty` is a conflict;
 # everything else merges and is left alone.
 MSTATE=dirty scenario 'Autonomous Low Low' '' ''
@@ -919,7 +958,7 @@ expect "next counts the App's PRs that close an issue, and skips the closed issu
 expect "and the wait runs from the last ready_for_review, past a bot's review" test "$(val review-wait-h)" = 36
 expect "and the month's spend is read from the 1st, unpriced runs named" \
   test "$(val spend)" = 10 && grep -q '1 unpriced run is not in that sum' "$WORK/out"
-expect "the runs listed are this month's"                              grep -q 'created=%3E%3D2026-11-01&' "$WORK/api/.calls"
+expect "the runs listed are this month's"                              grep -q 'created=2026-11-01\.\.' "$WORK/api/.calls"
 cp "$WORK/api/graphql-issues" "$WORK/issues.bak"
 jq '.data.repository.issues.nodes |= map(if .number == 9 then . + {issueDependenciesSummary: {blockedBy: 1}} else . end)' \
   "$WORK/issues.bak" > "$WORK/api/graphql-issues"
@@ -968,6 +1007,21 @@ expect "a month of 300 agent runs is summed whole"                     test "$(v
 # 2 for the PRs and issues, 1 + 4 for the workflows, 6 pages of runs, 6 batches of 50.
 expect "in 19 calls, not one per run and job"                          test "$(grep -c . "$WORK/api/.calls")" -le 19
 expect "and none of them opens a run on its own"                       bash -c '! grep -q "check-suites/" "$1"' _ "$WORK/api/.calls"
+
+# A list past GitHub's 1,000 is read in halves of its days, so the oldest runs
+# still count, and one day that is too long holds.
+cp -R "$WORK/api" "$WORK/api.month"
+many() { jq -nc --argjson n "$1" --arg d "$2" '{workflow_runs: ([range(0; $n) | {check_suite_node_id: "x", conclusion: "skipped", created_at: "2026-11-20T00:00:00Z",
+    referenced_workflows: [{path: "dodi-smart/.github/.github/workflows/pr-review.yml@refs/tags/v1"}]}]
+  + [{check_suite_node_id: "CS_5040", conclusion: "success", created_at: $d}])}'; }
+api /repos/o/r/actions/workflows '{"workflows":[{"id":31}]}'
+api /repos/o/r/actions/workflows/31/runs "$(many 1000 2026-11-02T00:00:00Z)"
+CAP=3 CEIL=48 nextf
+expect "a run past GitHub's 1,000 for one list still counts"           test "$(val action) $(val spend)" = 'dispatch 0.1'
+api /repos/o/r/actions/workflows/31/runs "$(many 1000 2026-11-20T00:00:00Z)"
+CAP=3 CEIL=48 nextf
+expect "one day with more than that holds"                             test "$(val action): $(val reason)" = "hold: could not read this month's agent spend"
+rm -rf "$WORK/api"; mv "$WORK/api.month" "$WORK/api"
 
 # What a batch cannot hold is read over REST, that suite alone: 11 jobs with the
 # notice on the last (5045), and 51 notes with it last (6045).
@@ -1109,6 +1163,12 @@ la GET /repos/o/api/issues/31 '{"id":3100}'
 la POST /repos/o/api/issues/31/comments '{}'
 linkf
 expect "a blocker named by title is found by it and linked"            test "$(val linked)|$(val missing)" = 'o/api#7 o/api#31 o/api#8|0'
+la GET search/issues '{"items":[]}'
+la GET /repos/o/mob/issues/4/comments "$(jq -nc '[{user:{login:"app[bot]"},html_url:"c9",body:"### Plan\n```blocked-by\n[{\"repo\":\"api\",\"title\":\"feat: x\",\"plan\":\"one\\ntwo\"},{\"repo\":\"api\",\"number\":7}]\n```"}]')"
+linkf
+expect "a plan over two lines is one line of the list, and the rest still link" \
+  test "$(val linked)|$(val missing)|$(grep -c 'feat: x. one two' "$L/calls")" = 'o/api#7|1|1'
+la GET /repos/o/mob/issues/4/comments "$saved"; la GET search/issues '{"items":[{"number":31,"title":"FEAT: Refunds"}]}'
 rm "$L/api/POST__repos_o_mob_issues_4_dependencies_blocked_by"
 linkf
 expect "a refused link is reported, not fatal"                         test "$(val failed)" = 'o/api#7 o/api#31'

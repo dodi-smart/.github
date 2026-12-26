@@ -50,6 +50,7 @@ runs:
         LCOV_FILE:     ${{ inputs.path }}
         ROOT:          ${{ inputs.source-root || github.workspace }}
         CHANGED_FILES_PATH: ${{ steps.files.outputs.files-path }}
+        COMPLETE:      ${{ inputs.number == '' || steps.files.outputs.complete }}
         MIN_OVERALL:   ${{ inputs.min-overall }}
         MIN_CHANGED:   ${{ inputs.min-changed }}
         OUT:           ${{ runner.temp }}/lcov-report.md

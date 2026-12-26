@@ -48,6 +48,7 @@ level "a person on a lane branch is no lane"          L2 false HEAD_REF=chore/ba
 level "the agent on a lane branch is no lane"         L2 false AUTHOR_KIND=agent HEAD_REF=chore/standards-sync
 level "an automation PR off the lanes is no lane"     L2 false AUTHOR_KIND=automation HEAD_REF=chore/backmerges
 level "Chore type"                                    L0 false TYPE=Chore LINES=500
+level "a Chore whose files were not read in full"     L2 false TYPE=Chore LINES=500 COMPLETE=false
 
 echo "L3"
 level "Risk High"                                     L3 true  RISK=High EFFORT=Low LINES=10

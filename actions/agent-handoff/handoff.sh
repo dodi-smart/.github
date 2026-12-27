@@ -76,6 +76,8 @@ refuse() {
 }
 
 intake() {
+  # Nothing arrived is told apart from an agent that committed nothing.
+  out "received=$([ -n "$(ls -A "$HANDOFF" 2>/dev/null)" ] && echo true || echo false)"
   [ -z "${DIR:-}" ] || { fresh "$DIR"; take "$HANDOFF" "$DIR"; }
   isolate_checkout
   git update-ref -d "$REF"

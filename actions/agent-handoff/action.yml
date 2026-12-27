@@ -19,6 +19,7 @@ inputs:
 
 outputs:
   commits: { description: 'How many commits are handed on or were taken in', value: '${{ steps.pack.outputs.commits || steps.intake.outputs.commits }}' }
+  received: { description: "intake: 'false' when no hand-off arrived, which is not one with no commits: the other job ended before it packed", value: '${{ steps.intake.outputs.received }}' }
   refused: { description: 'intake: why the commits were refused; empty otherwise', value: '${{ steps.intake.outputs.refused }}' }
 
 runs:

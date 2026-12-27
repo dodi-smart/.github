@@ -58,6 +58,7 @@ expect "and hands on only the files it was told" test "$(cd "$H" && echo *)" = '
 intake
 expect "intake takes the same commits"           test "$(git -C "$P" rev-parse "$REF")" = "$tip"
 expect "counts them, and refuses nothing"        test "$(got commits)$(got refused)" = 2
+expect "and says that a hand-off arrived"        test "$(got received)" = true
 expect "keeps their authors"                     test "$(git -C "$P" log -1 --format=%an "$REF~1")" = 'claude[bot]'
 expect "checks them out"                         test "$(git -C "$P" rev-parse HEAD)" = "$tip"
 expect "and puts the files in place"             test "$(cat "$T/in/verdict.json")" = '{}'
@@ -73,7 +74,10 @@ expect "no commits, no bundle"                   test "$(got commits)" = 0 -a ! 
 clones; mkdir "$T/in"; echo old > "$T/in/verdict.json"
 intake
 expect "no artifact is no commits and no refusal" test "$(got commits)|$(got refused)" = '0|'
+expect "and is told apart as no hand-off"        test "$(got received)" = false
 expect "and a file from before is gone"          test ! -e "$T/in/verdict.json"
+clones; echo '{}' > "$T/agent-out/verdict.json"; pack; intake
+expect "a file with no commits is a hand-off"    test "$(got received)|$(got commits)" = 'true|0'
 clones; git -C "$P" update-ref "$REF" HEAD
 intake
 expect "so are an earlier run's commits"         test -z "$(git -C "$P" for-each-ref "$REF")"

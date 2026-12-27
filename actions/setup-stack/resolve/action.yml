@@ -1,6 +1,7 @@
 # Composite: a caller's commands resolved against the stack's, with no checkout
 # and no toolchain. It is what pr-checks' `pick` job asks whether `test` and
-# `build` have a command at all, so an empty one never starts a large runner.
+# `build` have a command at all, so an empty one never starts a large runner,
+# and where deps-verify's publish job, which has no toolchain, gets its path rules.
 #
 # A composite action is fetched as the whole repo at its ref, so this can run
 # the sibling defaults.sh without a checkout. The per-stack table lives in
@@ -28,6 +29,9 @@ outputs:
   build:       { description: 'Resolved build command. Empty means skip.',       value: '${{ steps.defaults.outputs.build }}' }
   design-lint: { description: 'Resolved design-lint command. Empty means skip.', value: '${{ steps.defaults.outputs.design-lint }}' }
   ios:         { description: 'Resolved iOS command. Empty means skip.',         value: '${{ steps.defaults.outputs.ios }}' }
+  lock:          { description: "The stack's lock command. Empty means it has none.",  value: '${{ steps.defaults.outputs.lock }}' }
+  version-files: { description: 'ERE of the files that declare a version, as setup-stack gives it.', value: '${{ steps.defaults.outputs.version-files }}' }
+  lockfiles:     { description: 'ERE of every lockfile, whatever the stack.',           value: '${{ steps.defaults.outputs.lockfiles }}' }
 
 runs:
   using: composite

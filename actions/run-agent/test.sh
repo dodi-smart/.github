@@ -37,8 +37,8 @@ assert ins['bot-id']['default'] == '41898282', ins['bot-id']
 call = [s for s in doc['runs']['steps'] if 'claude-code-action@' in str(s.get('uses', ''))][0]['with']
 assert call['bot_name'] == '${{ inputs.bot-name }}', call.get('bot_name')
 assert call['bot_id'] == '${{ inputs.bot-id }}', call.get('bot_id')
-wf = yaml.safe_load(open(root + '/.github/workflows/deps-verify.yml'))['jobs']['verify']
-agent = [s for s in wf['steps'] if 'run-agent@' in str(s.get('uses', ''))][0]['with']
+wf = yaml.safe_load(open(root + '/.github/workflows/deps-verify.yml'))
+agent = [s for s in wf['jobs']['verify']['steps'] if 'run-agent@' in str(s.get('uses', ''))][0]['with']
 assert agent['bot-name'] == '${{ env.FIX_NAME }}', agent.get('bot-name')
 assert agent['bot-id'] == '${{ env.FIX_ID }}', agent.get('bot-id')
 env = wf['env']
@@ -162,10 +162,10 @@ expect "run-agent allows one output directory, before the agent, with write-file
 python3 - "$ROOT" "$WORK" <<'EOF' || { echo 'cannot read the deps-verify steps'; exit 1; }
 import sys, yaml
 root, work = sys.argv[1:3]
-job = yaml.safe_load(open(root + '/.github/workflows/deps-verify.yml'))['jobs']['verify']
-steps = {s.get('id'): s for s in job['steps'] if s.get('id')}
-fix = job['env']
-for sid in ('verdict', 'publish', 'actor', 'renovate'):
+wf = yaml.safe_load(open(root + '/.github/workflows/deps-verify.yml'))
+steps = {s.get('id'): s for j in ('verify', 'publish') for s in wf['jobs'][j]['steps'] if s.get('id')}
+fix = wf['env']
+for sid in ('verdict', 'publish', 'actor'):
     open('%s/%s.sh' % (work, sid), 'w').write(steps[sid]['run'])
 ra = {s.get('id'): s for s in yaml.safe_load(open(root + '/actions/run-agent/action.yml'))['runs']['steps']}
 for sid in ('outcome', 'validate', 'report', 'out'):
@@ -202,7 +202,7 @@ fix_round() {
 # merge gate, which reads the comment. pub.sh runs the two scripts as the job does.
 order=$(python3 - "$ROOT" <<'EOF'
 import sys, yaml
-steps = yaml.safe_load(open(sys.argv[1] + '/.github/workflows/deps-verify.yml'))['jobs']['verify']['steps']
+steps = yaml.safe_load(open(sys.argv[1] + '/.github/workflows/deps-verify.yml'))['jobs']['publish']['steps']
 at = {s['id']: n for n, s in enumerate(steps) if s.get('id') in ('verdict', 'publish')}
 at['comment'] = [n for n, s in enumerate(steps) if (s.get('with') or {}).get('key') == 'deps-verify'][0]
 print(' '.join(sorted(at, key=at.get)))
@@ -237,7 +237,7 @@ publish() {
   fi
   ( cd "$WORK" && env -i PATH="$WORK/bin:$PATH" HOME="$WORK" GH_TOKEN=t STUB_CALLS="$WORK/calls" \
       STUB_SETTER="${STUB_SETTER:-}" PR_AUTHOR='renovate[bot]' \
-      REPO=o/r PR=7 VERDICT="$1" INTENT='' ROUNDS=0 REFUSED='' REPORT_SOURCE=agent AGENT_SKIPPED='' \
+      REPO=o/r PR=7 VERDICT="$1" INTENT='' ROUNDS="${ROUNDS_IS-0}" REFUSED='' REPORT_SOURCE=agent AGENT_SKIPPED='' \
       JSON="$WORK/deps-verdict.json" MD="$WORK/deps-verdict.md" COMMENT="$WORK/comment.md" APP_TOKEN='' \
       GITHUB_OUTPUT="$WORK/out" WORK="$WORK" HEAD_SHA="$HEAD" bash "$WORK/pub.sh" ) > "$WORK/log" 2>&1
 }
@@ -342,8 +342,11 @@ pub_fallback ''
 expect "any other fallback fails the run" grep -qx 'failed=true' "$WORK/out"
 publish red:build
 expect "no report at all is needs-manual" grep -qF 'labels[]=deps:needs-manual' "$WORK/calls"
-expect "naming the step before the agent" grep -q 'step before the agent failed' "$WORK/comment.md"
+expect "saying the agent's job left none" grep -q 'left no verdict that can be read' "$WORK/comment.md"
 expect "and fails the run" grep -qx 'failed=true' "$WORK/out"
+
+REPORT=verified ROUNDS_IS='' publish green
+expect "a branch whose fix rounds are unknown is never verified" grep -qF 'labels[]=deps:needs-manual' "$WORK/calls"
 
 # 8d. run-agent's outcome step reads what claude-code-action keeps out of the log.
 # outcome OUTCOME [EXECUTION-FILE-JSON]: prints the step's outputs.
@@ -582,40 +585,6 @@ repo
 expect "a bot that pushed anything but a fix round is not allowed" test "$(actor 'some-app[bot]')" = ''
 repo; echo x > "$WORK/r/a.ts"; git -C "$WORK/r" add -A; git -C "$WORK/r" -c user.name="$FIX_NAME" -c user.email="$FIX_EMAIL" commit -q -m 'fix: no trailer'
 expect "the fix author without the round trailer is not a fix round" test "$(actor 'some-app[bot]')" = ''
-
-# 10. The renovate step: which configs let a fix be pushed.
-# renovate_cfg [FILE CONTENT]...: a checkout holding only these files.
-renovate_cfg() {
-  rm -rf "$WORK/c"; mkdir -p "$WORK/c"
-  while [ $# -gt 0 ]; do
-    mkdir -p "$(dirname "$WORK/c/$1")"; printf '%s\n' "$2" > "$WORK/c/$1"; shift 2
-  done
-  : > "$WORK/out"
-  ( cd "$WORK/c" && env -i PATH="$PATH" HOME="$WORK" FIX_EMAIL="$FIX_EMAIL" OWNER=o \
-      GITHUB_OUTPUT="$WORK/out" bash "$WORK/renovate.sh" ) > "$WORK/log" 2>&1
-}
-fix_push() { sed -n 's/^fix-push=//p' "$WORK/out"; }
-renovate_cfg
-expect "a repo with no Renovate config may push" test "$(fix_push)" = true
-renovate_cfg renovate.json "{\"gitIgnoredAuthors\": [\"$FIX_EMAIL\"]}"
-expect "gitIgnoredAuthors naming the fix author may push" test "$(fix_push)" = true
-renovate_cfg .github/renovate.json5 "{ extends: ['github>o/.github'] }"
-expect "extending the shared preset may push" test "$(fix_push)" = true
-renovate_cfg .github/renovate.json5 '{ "extends": ["config:recommended", "github>o/.github#v1"] }'
-expect "extending the preset at a tag may push" test "$(fix_push)" = true
-renovate_cfg renovate.json '{"extends": ["config:recommended"]}'
-expect "a config that ignores nobody may not push" test "$(fix_push)" = false
-expect "and says which file to change" grep -qF 'gitIgnoredAuthors in renovate.json' "$WORK/out"
-renovate_cfg renovate.json '{"extends": ["github>o/.github:other"]}'
-expect "another preset of this repo is not the default one" test "$(fix_push)" = false
-renovate_cfg renovate.json '{"extends": ["github>elsewhere/.github"]}'
-expect "another org's preset does not count" test "$(fix_push)" = false
-renovate_cfg renovate.json '{}' .github/renovate.json "{\"gitIgnoredAuthors\": [\"$FIX_EMAIL\"]}"
-expect "the first config in Renovate's search order is the one read" test "$(fix_push)" = false
-renovate_cfg package.json "{\"name\": \"x\", \"renovate\": {\"gitIgnoredAuthors\": [\"$FIX_EMAIL\"]}}"
-expect "a renovate key in package.json is read" test "$(fix_push)" = true
-renovate_cfg package.json '{"name": "x"}'
-expect "a package.json without a renovate key is no config" test "$(fix_push)" = true
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

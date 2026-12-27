@@ -2,11 +2,15 @@
 # Push one round of an agent's commits to a pull request branch, or refuse it.
 # The agent commits and never pushes; this checks what it committed, rewrites
 # the round as ONE commit by a fixed identity with a round trailer, and pushes
-# it with the App token. Two phases, because the token must not exist while
-# the lock command runs dependency tooling:
+# it with the App token. Three phases. relock runs the pull request's own
+# dependency tooling, so it belongs in a job that holds no secret:
 #
-#   check  every refusal, then relock. No token. Outputs ready, refused,
-#          record (the refusal's durable marker), recorded (whether a
+#   relock regenerate the lockfiles a round's version changes need, and commit
+#          them on top of it. Run by actions/push-round/relock, whose `ask`
+#          mode (`needs-relock`) says whether there is anything to do.
+#   check  every refusal, then take relock's lockfiles from RELOCK_REF. No
+#          token, and nothing from the round is executed. Outputs ready,
+#          refused, record (the refusal's durable marker), recorded (whether a
 #          recorded path changed).
 #   push   squash, trailers, push. Refuses a branch that moved.
 #
@@ -35,9 +39,11 @@
 #     the rest goes on through every check below (`held` names the paths). A
 #     gate file is still never pushed, and a weakened test still refuses all
 #   - a commit removes or rewrites a line that a commit in KEEP_RANGE not by
-#     AUTHOR_EMAIL added (the dependency bot's chosen versions)
-#   - a path matching RECORD_PATHS changed with no entry in RECORDS
-#   - the lock command fails, or changes anything but a LOCKFILES path
+#     AUTHOR_EMAIL added (the dependency bot's chosen versions), or that
+#     cannot be told because a diff cannot be read
+#   - a path matching RECORD_PATHS changed with no usable entry in RECORDS
+#   - one changed beside a lockfile LOCK regenerates and RELOCK_REF is missing,
+#     or RELOCK_REF differs from the round in anything but a LOCKFILES path
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -123,12 +129,16 @@ check() {
     # The lines another author's commits in the range added: a round may sit
     # beside them, never replace them.
     kept=$(git log --format='%H %ae' "$KEEP_RANGE" \
-             | while read -r c e; do [ "$e" = "$AUTHOR_EMAIL" ] || git show --format= --name-only --no-renames "$c"; done | "$HERE/raw-paths.sh" | sort -u)
+             | while read -r c e; do [ "$e" = "$AUTHOR_EMAIL" ] || git show --format= --name-only --no-renames "$c" || exit 1; done | "$HERE/raw-paths.sh" | sort -u)
     while read -r f; do
       [ -n "$f" ] || continue
       grep -qxF "$f" <<<"$kept" || continue
-      added=$(git diff --text "${KEEP_RANGE%%..*}" "${KEEP_RANGE##*..}" -- "$f" | sed -n 's/^+//p' | grep -v '^++' || true)
-      removed=$(git diff --text "$BASE_SHA" HEAD -- "$f" | sed -n 's/^-//p' | grep -v '^--' || true)
+      # Read first, on their own: a diff that fails is not an empty one.
+      { added=$(git diff --text "${KEEP_RANGE%%..*}" "${KEEP_RANGE##*..}" -- "$f") \
+        && removed=$(git diff --text "$BASE_SHA" HEAD -- "$f"); } \
+        || refuse keep-range "the changes to $f could not be read, so another author's lines cannot be protected"
+      added=$(sed -n 's/^+//p' <<<"$added" | grep -v '^++' || true)
+      removed=$(sed -n 's/^-//p' <<<"$removed" | grep -v '^--' || true)
       if [ -n "$added" ] && [ -n "$removed" ] && grep -qxF -f <(printf '%s\n' "$added") <<<"$removed"; then
         refuse keep-range "a commit changed a line another author set, in $f"
       fi
@@ -136,12 +146,39 @@ check() {
   fi
   recorded=$(printf '%s\n' "$changed" | grep -E "${RECORD_PATHS:-^$}" || true)
   if [ -n "$recorded" ]; then
-    n=$(jq -r 'if type == "array" then [.[] | select(.name and .from and .to)] | length else 0 end' "$RECORDS" 2>/dev/null || echo 0)
-    [ "$n" -gt 0 ] || refuse record "$(printf '%s' "$recorded" | oneline) changed with no record in $(basename "$RECORDS")"
-    relock "$recorded"
+    [ -n "$(record_lines)" ] || refuse record "$(printf '%s' "$recorded" | oneline) changed with no record in $(basename "$RECORDS")"
+    take_lockfiles
   fi
   out ready=true
   out "recorded=$([ -n "$recorded" ] && echo true || echo false)"
+}
+
+# `name from -> to` per usable entry in RECORDS. The agent wrote the file and a
+# line of it becomes a commit trailer, so each field is one short printable
+# string: a line break in one would write a trailer of the agent's choosing.
+record_lines() {
+  jq -r 'def f: (strings, numbers) | tostring | select(length > 0 and length <= 200 and (test("[[:cntrl:]]") | not));
+    arrays[] | objects | "\(.name | f) \(.from | f) -> \(.to | f)"' "$RECORDS" 2>/dev/null || true
+}
+
+# The lockfiles relock regenerated, as one more commit of the round. relock ran
+# code from the pull request, so nothing else is taken from it: a ref that
+# differs from the round in any other path refuses.
+take_lockfiles() {
+  [ -n "$(relock_dirs)" ] || return 0
+  local changed other
+  git rev-parse -q --verify "${RELOCK_REF:-}^{commit}" >/dev/null \
+    || refuse lock "the lockfiles were not regenerated ($LOCK did not finish)"
+  changed=$(git diff --name-only --no-renames HEAD "$RELOCK_REF" | "$HERE/raw-paths.sh")
+  [ -n "$changed" ] || return 0
+  other=$(grep -vE "$LOCKFILES" <<<"$changed" || true)
+  [ -z "$other" ] || refuse lock "the lock command changed more than lockfiles: $(printf '%s' "$other" | oneline)"
+  git read-tree -u --reset "$RELOCK_REF"
+  commit_lockfiles
+}
+commit_lockfiles() {
+  GIT_COMMITTER_NAME="$AUTHOR_NAME" GIT_COMMITTER_EMAIL="$AUTHOR_EMAIL" \
+    git commit -q --author="$AUTHOR_NAME <$AUTHOR_EMAIL>" -m "chore(deps): regenerate lockfiles"
 }
 
 # The test-weakening guard, for every round here and round 0 in factory.sh
@@ -219,34 +256,45 @@ hold_gate_files() {
   echo "::notice title=Gate files held::$(printf '%s\n' "${held[@]}" | oneline) not pushed; the patch is for a person."
 }
 
-# Rewrite the lockfile nearest each changed declaration with LOCK, once per
-# directory, and commit the result as part of the round.
-relock() {
+# The directories LOCK has to run in, one per line: for each version file the
+# round changed, the nearest one at or above it that holds a lockfile. Empty
+# when there is nothing to relock. The one rule for whether a round needs
+# relock: the agent's job asks it (`needs-relock`) and check does. It reads the
+# commits, never the files on disk, so both get one answer whatever the agent
+# left uncommitted.
+relock_dirs() {
   [ -n "${LOCK:-}" ] || return 0
-  local f d
-  declare -A seen=()
-  has_lock() { find "$1" -maxdepth 1 -type f 2>/dev/null | sed 's|^\./||' | grep -qE "$LOCKFILES"; }
+  local f d changed
+  changed=$(git diff --name-only --no-renames "$BASE_SHA" HEAD | "$HERE/raw-paths.sh" | grep -E "${RECORD_PATHS:-^$}" || true)
+  has_lock() { grep -qE "$LOCKFILES" < <(git ls-tree HEAD "$1/" | awk -F'\t' '/^100/ { print $2 }' | "$HERE/raw-paths.sh"); }
   while read -r f; do
     [ -n "$f" ] || continue
     d=$(dirname "$f")
     until has_lock "$d" || [ "$d" = . ]; do d=$(dirname "$d"); done
-    has_lock "$d" || continue
-    if [ -n "${seen[$d]:-}" ]; then continue; fi
-    seen[$d]=1
+    ! has_lock "$d" || printf '%s\n' "$d"
+  done <<<"$changed" | sort -u
+}
+
+# Run LOCK in each of those and commit the result on the round. It starts from the tree check
+# compares with, so gate files are put back the same way first. A lock command
+# that fails fails the step, so its caller hands nothing on and check refuses;
+# whatever else it changed is committed too, for check to name.
+relock() {
+  isolate_checkout
+  git reset -q --hard HEAD
+  [ "${HOLD_GATE_FILES:-}" != true ] || hold_gate_files
+  local d dirs
+  dirs=$(relock_dirs)
+  while read -r d; do
+    [ -n "$d" ] || continue
     echo "relock in $d: $LOCK"
     # LOCK is the caller's one command, split into words on purpose.
     # shellcheck disable=SC1090,SC2086
-    ( unset GIT_CONFIG_GLOBAL; [ -z "${ENV_FILE:-}" ] || . "$ENV_FILE"; cd "$d" && $LOCK ) || refuse lock "the lock command failed in $d: $LOCK"
-  done <<<"$1"
-  local status other
-  status=$(git status --porcelain)
-  other=$(printf '%s\n' "$status" | awk 'NF { print $2 }' | grep -vE "$LOCKFILES" || true)
-  [ -z "$other" ] || refuse lock "the lock command changed more than lockfiles: $(printf '%s' "$other" | oneline)"
-  if [ -n "$status" ]; then
-    git add -A
-    GIT_COMMITTER_NAME="$AUTHOR_NAME" GIT_COMMITTER_EMAIL="$AUTHOR_EMAIL" \
-      git commit -q --author="$AUTHOR_NAME <$AUTHOR_EMAIL>" -m "chore(deps): regenerate lockfiles"
-  fi
+    ( unset GIT_CONFIG_GLOBAL; [ -z "${ENV_FILE:-}" ] || . "$ENV_FILE"; cd "$d" && $LOCK ) \
+      || { echo "::error title=Lock command failed::$LOCK failed in $d."; exit 1; }
+  done <<<"$dirs"
+  git add -A
+  git diff --cached --quiet || commit_lockfiles
 }
 
 # The trailers on the commits a round replaces, once each, minus the keys the
@@ -308,7 +356,7 @@ push_squash() {
   rest=$(tail -n +2 <<<"$subjects" | sed 's/^/- /')
   trailers="$TRAILER_KEY: $(( ROUNDS + 1 ))"
   if [ "${RECORDED:-}" = true ] && [ -n "${RECORD_TRAILER:-}" ]; then
-    trailers="$trailers"$'\n'$(jq -r --arg k "$RECORD_TRAILER" '.[] | select(.name and .from and .to) | "\($k): \(.name) \(.from) -> \(.to)"' "$RECORDS")
+    trailers="$trailers"$'\n'$(record_lines | awk -v k="$RECORD_TRAILER" '{ print k ": " $0 }')
   fi
   kept=$(keep_trailers)
   [ -z "$kept" ] || trailers="$trailers"$'\n'"$kept"
@@ -324,6 +372,10 @@ push_squash() {
 }
 
 case "${1:-}" in
+  needs-relock)
+    isolate_checkout
+    out "needed=$([ -n "$(relock_dirs)" ] && echo true || echo false)" ;;
+  relock) relock ;;
   check) check ;;
   push)  push ;;
   trailers) keep_trailers ;;
@@ -333,5 +385,5 @@ case "${1:-}" in
     [ -z "${GUARD_HITS:-}" ] || printf '%s\n' "$hits" > "$GUARD_HITS"
     exit "$rc" ;;
   record) shift; record "$@"; echo ;;
-  *) echo "usage: round.sh check|push|trailers|guard|record" >&2; exit 2 ;;
+  *) echo "usage: round.sh needs-relock|relock|check|push|trailers|guard|record" >&2; exit 2 ;;
 esac

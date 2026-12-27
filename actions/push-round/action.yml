@@ -1,11 +1,11 @@
 # Check, relock and push one round of an agent's commits to a PR branch, or
 # refuse it with a reason. The rules are in round.sh; the test-weakening guard
-# every round passes through, with no input to turn it off, is guard.sh. The App token is minted
-# between the check (which runs lock tooling) and the push, so nothing the lock
-# command starts can read it, and the push runs from a throwaway git dir
-# (clean-git.sh), so it does not depend on the checkout's git config either.
+# every round passes through, with no input to turn it off, is guard.sh.
+# Nothing from the round is executed here: the lock command, which runs the
+# pull request's own tooling, runs in a job of its own (./relock), and the push
+# runs from a throwaway git dir (clean-git.sh), so neither can reach the token.
 name: Push round
-description: Check an agent's commits, regenerate lockfiles, and push them as one trailered commit (or one merge of the base), or refuse with a reason.
+description: Check an agent's commits, take their regenerated lockfiles, and push them as one trailered commit (or one merge of the base), or refuse with a reason.
 
 inputs:
   base-sha:      { description: 'The head before the agent ran', required: true }
@@ -23,9 +23,9 @@ inputs:
   record-paths:  { description: 'ERE of paths a round may change only with a record in records-file', default: '' }
   records-file:  { description: 'JSON array of {name, from, to, why} the agent wrote', default: '' }
   record-trailer: { description: 'Trailer written per record, e.g. Deps-Verify-Bump', default: '' }
-  lock:          { description: 'Command that regenerates a lockfile, run in its directory when a record path changed', default: '' }
-  lockfiles:     { description: 'ERE of lockfiles; the only paths the lock command may change', default: '' }
-  env-file:      { description: 'Sourced before the lock command (setup-stack env-file)', default: '' }
+  lock:          { description: "The stack's lock command. Never run here: when it is set, a changed record path with a lockfile beside or above it needs relock-ref", default: '' }
+  relock-ref:    { description: 'The ref ./relock left, fetched into this checkout: the round with its lockfiles regenerated', default: '' }
+  lockfiles:     { description: 'ERE of lockfiles; the only paths relock-ref may change', default: '' }
   hold-gate-files: { description: "'true': a round whose only guard findings are gate files pushes everything else and writes their diff to the held-patch output's file for a person, instead of being refused whole. A gate file is still never pushed", default: 'false' }
   merge:         { description: "'true' for the update job's round: exactly one merge of the base into the branch, checked by what its resolution changed and pushed as the same merge with the round trailer, never squashed", default: 'false' }
   client-id:     { description: 'secrets.GH_APP_CLIENT_ID', default: '' }
@@ -57,8 +57,8 @@ runs:
         RECORD_PATHS: ${{ inputs.record-paths }}
         RECORDS: ${{ inputs.records-file }}
         LOCK: ${{ inputs.lock }}
+        RELOCK_REF: ${{ inputs.relock-ref }}
         LOCKFILES: ${{ inputs.lockfiles }}
-        ENV_FILE: ${{ inputs.env-file }}
         MERGE: ${{ inputs.merge }}
         HOLD_GATE_FILES: ${{ inputs.hold-gate-files }}
         ACTION_PATH: ${{ github.action_path }}

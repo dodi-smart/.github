@@ -650,7 +650,7 @@ jobs:
           from lib import load, uses
           bad = []
           wf = load('.github/workflows/deps-verify.yml')
-          gate, verify = wf['jobs']['gate'], wf['jobs']['verify']
+          gate, publish = wf['jobs']['gate'], wf['jobs']['publish']
           steps = gate.get('steps') or []
           ids = [x.get('id') for x in steps]
           prev = [x for x in steps if x.get('id') == 'previous']
@@ -667,7 +667,7 @@ jobs:
               bad.append('the judge must read the comment the gate read (comment-file), not the API again')
           if 'steps.previous.outputs.body' not in str((gate.get('outputs') or {}).get('previous-comment', '')):
               bad.append('the gate must publish the comment it read as previous-comment')
-          by_id = {x.get('id'): x for x in verify.get('steps') or []}
+          by_id = {x.get('id'): x for x in publish.get('steps') or []}
           if 'needs.gate.outputs.previous-comment' not in str((by_id.get('verdict', {}).get('env') or {}).get('PREVIOUS', '')):
               bad.append('verdict must carry the held patch from the gate\'s previous-comment')
           for sid in ('verdict', 'publish'):
@@ -796,7 +796,6 @@ jobs:
               'issue-triage.yml/triage':     'not yet split: the blocker mint follows the agent',
               'issue-implement.yml/implement': 'not yet split: the push follows the agent',
               'pr-iterate.yml/fix':          'not yet split: the push and the hand-off follow the agent',
-              'deps-verify.yml/verify':      'not yet split: the push, the label and the review request follow the agent',
               'pr-evidence.yml/guide':       'not yet split: the guide is published with the App after the agent',
               'pr-quiz.yml/generate':        'not yet split: the quiz is published with the App after the agent',
               'claude-assist.yml/assist':    'no App key, but the agent trades OIDC for the Claude App token',
@@ -2162,8 +2161,8 @@ jobs:
           src = open('.github/workflows/deps-verify.yml').read()
           jobs = yaml.safe_load(src)['jobs']
           bad = []
-          if sorted(jobs) != ['gate', 'release', 'verify']:
-              bad.append('deps-verify must have exactly the gate, verify and release jobs, found %s: another job is how a waiting job comes back' % sorted(jobs))
+          if sorted(jobs) != ['gate', 'publish', 'release', 'relock', 'verify']:
+              bad.append('deps-verify must have exactly the gate, verify, relock, publish and release jobs, found %s: another job is how a waiting job comes back' % sorted(jobs))
           # release only clears the request label: two fixed steps, no checkout, no wait.
           rel = jobs.get('release') or {}
           kinds = [str(s.get('uses', '')).split('@')[0] for s in rel.get('steps', [])]
@@ -2182,49 +2181,95 @@ jobs:
               bad.append('the gate runner output must choose light for a green verdict and heavy otherwise')
           if 'needs.gate.outputs.runner' not in str(verify.get('runs-on')):
               bad.append('verify must run on the gate runner output')
-          agent = [s for s in verify.get('steps', []) if s.get('id') == 'agent']
-          if not agent or \"needs.gate.outputs.judge == 'agent'\" not in str(agent[0].get('if', '')):
-              bad.append('the agent step must run only when the judge says agent')
+          if \"needs.gate.outputs.judge == 'agent'\" not in str(verify.get('if', '')):
+              bad.append('verify must run only when the judge says agent')
+          if \"needs.verify.outputs.relock == 'true'\" not in str((jobs.get('relock') or {}).get('if', '')):
+              bad.append('relock must run only for a round that changed a version file')
           if bad:
               sys.exit('::error::' + '; '.join(bad))
           print('deps-verify never waits, and takes heavy only when there is something to build')
           "
 
       # deps-verify may push fix commits, so where the push happens is the
-      # guard. Only the deterministic `push` step may run `git push`, only the
-      # `publish` step may set labels, and the agent's prompt must still say it
-      # does not push, merge or approve.
-      - name: deps-verify pushes and labels only from its deterministic steps
+      # guard. The agent's job hands its work on and pushes nothing; the lock
+      # command runs in a job with no secret; publish, which holds the App key,
+      # runs no agent, no toolchain and none of the commands a caller or a stack
+      # names. The agent's prompt must still say it does not push, merge or approve.
+      - name: deps-verify pushes and labels only from publish, which runs nothing from the pull request
         run: |
           set -euo pipefail
-          python3 -c "
-          import sys, yaml
-          steps = yaml.safe_load(open('.github/workflows/deps-verify.yml'))['jobs']['verify']['steps']
-          bad = []
-          for s in steps:
-              run = str(s.get('run', ''))
-              sid = s.get('id', s.get('name', s.get('uses', '?')))
-              if 'git push' in run and sid != 'push':
-                  bad.append('git push outside the push step (%s)' % sid)
-              if '/labels' in run and sid != 'publish':
-                  bad.append('labels written outside the publish step (%s)' % sid)
-          agent = [s for s in steps if 'run-agent@' in str(s.get('uses', ''))]
+          python3 - <<'PY'
+          import sys
+          from lib import load, uses
+          wf = load('.github/workflows/deps-verify.yml')
+          jobs, bad = wf['jobs'], []
+          ACT = 'dodi-smart/.github/actions/'
+          def calls(job, name):
+              return [s for s in jobs[job]['steps'] if uses(s).split('@')[0] == ACT + name]
+          for jn, job in jobs.items():
+              for s in job['steps']:
+                  run, sid = str(s.get('run', '')), s.get('id', s.get('name', uses(s) or '?'))
+                  if 'git push' in run:
+                      bad.append('git push in a run step (%s/%s); push-round pushes' % (jn, sid))
+                  if '/labels' in run and (jn, sid) != ('publish', 'publish'):
+                      bad.append('labels written outside publish (%s/%s)' % (jn, sid))
+              if jn != 'publish' and calls(jn, 'push-round'):
+                  bad.append('%s calls push-round; only publish may' % jn)
+              if jn != 'verify' and calls(jn, 'run-agent'):
+                  bad.append('%s runs an agent; only verify may' % jn)
+          # What publish may call: a new step there is a decision, not a detail.
+          MAY = {ACT + n for n in ('runner-report', 'pr-facts', 'setup-stack/resolve', 'deps-facts', 'agent-handoff',
+                                   'push-round', 'app-token', 'sticky-comment', 'request-review')} | {'actions/checkout'}
+          got = {uses(s).split('@')[0] for s in jobs['publish']['steps'] if uses(s)}
+          if got - MAY:
+              bad.append('publish calls %s, which is not on its list' % sorted(got - MAY))
+          for s in jobs['publish']['steps']:
+              if 'inputs.' in str(s) or 'env-file' in str(s):
+                  bad.append('publish reads a caller input or an env file (%s); it runs no command of theirs' % (s.get('id') or uses(s)))
+          relock = jobs['relock']
+          if 'secrets.' in str(relock) or relock['permissions'] != {'contents': 'read'} or len(calls('relock', 'push-round/relock')) != 1:
+              bad.append('relock must hold no secret, only contents: read, and call push-round/relock once')
+          if any(s['with'].get('ask') != 'true' for j in jobs if j != 'relock' for s in calls(j, 'push-round/relock')):
+              bad.append('the lock command runs in the relock job only; another job may just ask whether it is needed')
+          # Nothing an earlier job left on the runner: no .git and a new home for
+          # git, before any step that reads either. In relock for the checkout only.
+          for jn in ('relock', 'publish'):
+              fresh, run = jobs[jn]['steps'][1], str(jobs[jn]['steps'][1].get('run'))
+              if fresh.get('id') != 'fresh' or 'if' in fresh or 'rm -rf "${GITHUB_WORKSPACE:?}/.git"' not in run or 'directory = *' not in run:
+                  bad.append('%s must drop the workspace .git and make a new home right after runner-report, on no condition' % jn)
+          if 'echo "HOME=$RUNNER_TEMP/home"' not in str(jobs['publish']['steps'][1].get('run')):
+              bad.append('publish must run every later step in the new home')
+          if [(s.get('env') or {}).get('HOME') for s in relock['steps'] if 'actions/checkout@' in uses(s)] != ['${{ runner.temp }}/home']:
+              bad.append('relock must check out in the new home')
+          # Everything of the agent's enters through intake, before the push.
+          ids = [s.get('id') for s in jobs['publish']['steps']]
+          intake = [i for i, s in enumerate(jobs['publish']['steps']) if s in calls('publish', 'agent-handoff')]
+          if any(s['with']['command'] != 'intake' for s in calls('publish', 'agent-handoff')) or not intake \
+                  or not ids.index('facts') < min(intake) <= max(intake) < ids.index('push') < ids.index('app-token'):
+              bad.append('publish must read its facts, take the hand-off in, push, and only then mint a token')
+          if any('download-artifact@' in uses(s) for j in jobs.values() for s in j['steps']):
+              bad.append('an artifact is read past actions/agent-handoff')
+          push = calls('publish', 'push-round')[0]
+          if 'steps.round.outputs.refused == \'\'' not in str(push.get('if')):
+              bad.append('a refused hand-off must not reach push-round')
+          if push['with'].get('lock') and not push['with'].get('relock-ref'):
+              bad.append('push-round needs relock-ref beside lock')
+          agent = calls('verify', 'run-agent')
           if len(agent) != 1:
               bad.append('expected exactly one run-agent step, found %d' % len(agent))
           else:
-              prompt = agent[0]['with']['prompt']
               for phrase in ('Do NOT push', 'NEVER edit a lockfile', 'Do not comment on, label, merge or approve'):
-                  if phrase not in prompt:
+                  if phrase not in agent[0]['with']['prompt']:
                       bad.append('agent prompt lost: ' + phrase)
           # Renovate ignores the fix commits only while the preset names
           # their author. A drift here marks every fixed branch as edited.
-          email = yaml.safe_load(open('.github/workflows/deps-verify.yml'))['jobs']['verify']['env']['FIX_EMAIL']
+          email = wf['env']['FIX_EMAIL']
           if email not in open('default.json').read():
               bad.append('FIX_EMAIL %s is not in default.json gitIgnoredAuthors' % email)
           if bad:
               sys.exit('::error::' + '; '.join(bad))
-          print('deps-verify pushes from push, labels from publish, and the agent is told neither')
-          "
+          print('deps-verify pushes and labels from publish alone, which runs nothing from the pull request')
+          PY
 
       # pick-runner.yml is a thin wrapper around actions/pick-runner now. Every
       # existing caller, internal or external, references these names, so the

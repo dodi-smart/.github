@@ -520,11 +520,13 @@ Renovate marker, and a bump releases as `chore(deps)`.
 | `actions/request-review` | Applies `agent:review` with the App token when the head commit has no `review / verdict` from the org App yet |
 | `actions/clear-request-label` | Removes an `agent:*` request label from one or more issues or PRs. A label already gone is silent; any other failure is a `::warning` that the request stays on. Never fails the step. The one way a workflow clears its request label |
 | `actions/merge-gate` | The one unattended merge: resolves the PR, runs `agent-gate`, decides by policy (`deps`, `factory`, `backmerge`, `hotfix`, `standards-sync`, `change-request` or `mirror-sync`) from labels, the required check, `review / verdict` (only the org App's counts), Renovate's release-age status, mergeability, the base branch, commit authors, for a back-merge the head commit's parents, for a security patch `target-guard`'s verdict, for a standards sync `standards / verify` and `standards / render`, for a change request `change / recomputed`, `judge / verdict` and `change / judge-skipped`, and for a mirror sync `mirror / recomputed`, and merges with the App token (a dependency PR by rebase, an agent PR, a security patch, a standards sync, a change request and a mirror sync by squash, a back-merge by merge commit). A conflicted Renovate PR gets its rebase box ticked instead; a conflicted agent PR waits for the fix loop. For `hotfix` it takes target-guard's verdict from `guard.sh verdict`, which prints it without failing. When the policy needs a review the head does not have, it applies `agent:review` through `request-review` |
-| `actions/push-round` | Checks an agent's commits on a PR branch, regenerates lockfiles, and pushes them as one trailered commit with the App token, or refuses with a reason; its merge mode pushes the update job's merge of the base. Every round, round 0 included, passes `guard.sh`, which refuses a deleted, skipped or loosened test, a deleted snapshot, and any edit to a workflow, the merge gate or lint, test or CI config |
+| `actions/push-round` | Checks an agent's commits on a PR branch, takes the lockfiles its `relock` action regenerated in a job with no secret, and pushes them as one trailered commit with the App token, or refuses with a reason; its merge mode pushes the update job's merge of the base. Every round, round 0 included, passes `guard.sh`, which refuses a deleted, skipped or loosened test, a deleted snapshot, and any edit to a workflow, the merge gate or lint, test or CI config |
+| `actions/agent-handoff` | Carries an agent's commits (a git bundle) and a fixed list of files from the job that ran it to one that runs no agent, which takes them in as untrusted: one ref, on the expected commit, regular files within a size. What `deps-verify.yml` hands over with |
+| `actions/deps-facts` | A dependency PR's fix rounds and whether Renovate ignores the fix author there. Internal to `deps-verify.yml` |
 | `actions/app-token` | Mints the org App token for this repo, optionally narrowed; empty when no App is configured. Also outputs the App's `app-slug` and its `login` (`<slug>[bot]`), the creator of the statuses it posts |
 | `actions/factory` | The deterministic half of `issue-implement.yml` and `pr-iterate.yml`: the autonomy tier from `Agent mode`, `Risk` and `Effort`, the branch name, round 0's push, the holdout pattern fix rounds give `push-round` (one list per issue, `.factory/holdout.d/<issue>`), the fix loop's next step, and the dispatcher's pick (`next`) |
 | `actions/setup-stack` | Installs a toolchain, resolves cache isolation, supplies conventional commands |
-| `actions/setup-stack/resolve` | Resolves a caller's commands against the stack's with no checkout and no toolchain, by running `defaults.sh`. What `pr-checks.yml`'s `pick` asks whether `test` and `build` have a command |
+| `actions/setup-stack/resolve` | Resolves a caller's commands against the stack's with no checkout and no toolchain, by running `defaults.sh`. What `pr-checks.yml`'s `pick` asks whether `test` and `build` have a command, and where `deps-verify.yml`'s `publish` gets its lockfile and version-file patterns |
 | `actions/pr-level` | A pull request's review level, L0 to L3, from the linked issue's Risk, Effort and type, the changed files, the size, the labels and the level the description declares (which can only raise it). Also `elevated`, pr-review's depth switch |
 | `actions/task-list` | A comment's task list read by hidden item ids, and the pull request checklist built from `checklists/default.yml`, graded from its comment's edit history: who submitted each role's section, and what it held then |
 | `actions/pr-artifact` | Publishes a file as a pull request artifact: a PUT with the head commit, retried on any 5xx and 429, refused over the size limit, and never a failed job. Outputs `published`, `number`, `url` and `why` |
@@ -2216,14 +2218,21 @@ The rules on fixes:
   `version-files`), each recorded and carried as a `Deps-Verify-Bump:`
   trailer. A version this update set is never changed.
 - Lockfiles are never edited by hand. The stack's `lock` command regenerates
-  the one next to a changed declaration, and the result goes into the round.
+  the one next to a changed declaration, in a job of its own that holds no
+  secret, and only the lockfiles it wrote go into the round.
 - For a major, the agent reads the migration guide between the two versions,
   runs a codemod when the guide names one, and runs typecheck and test after
   changing code. Majors are never merged by automation.
 - At most two fix rounds per PR. After that the job reports and stops.
-- The job pushes, never the agent, through `actions/push-round`. It checks
-  every commit's author and files first, and pushes with the org App's token,
-  so the checks run on the new commit.
+- The `publish` job pushes, never the agent, through `actions/push-round`. It
+  checks every commit's author and files first, and pushes with the org App's
+  token, so the checks run on the new commit.
+- The agent never shares a job with the App key. `verify` runs it with the
+  Claude token and a read-only GITHUB_TOKEN, and hands its commits and three
+  small files on through `actions/agent-handoff`. `publish` treats them as
+  untrusted, runs no agent and nothing from the pull request, and is the only
+  job that uses the key. A caller changes nothing, and this workflow no longer
+  uses the `id-token: write` a caller grants.
 - A fix may not delete, skip or loosen a test, delete a snapshot, or edit a
   workflow or lint, test or CI config to get green. push-round's guard refuses
   that round, as it refuses it in every agent lane, and the PR ends
@@ -2255,7 +2264,7 @@ The rules on fixes:
 A red build is `needs-manual` even when the agent finds the cause was already on
 the base branch. The comment says so in one line.
 
-Every run that reaches the agent ends with a verdict that says why: when the agent leaves no report, `actions/run-agent` writes `needs-manual` with the cause. A PR merged or closed while the job queued gets nothing published.
+Every run that proceeds ends with a verdict that says why: when the agent leaves no report, `actions/run-agent` writes `needs-manual` with the cause, and when `verify` itself dies (a lost runner, its timeout), `publish` does. A PR merged or closed while the job queued gets nothing published.
 
 Which runner it takes:
 
@@ -2283,7 +2292,8 @@ Which runner it takes:
   red build goes to the agent, as does a repo that builds here, since there is no
   verdict to trust yet.
 - **Lock file maintenance is judged by the build.** A green build with only
-  lockfiles changed gets `deps:verified` and a one-line comment, with no agent.
+  lockfiles changed gets `deps:verified` and a one-line comment, with no agent
+  and no `verify` job.
   A red one goes to the agent as before.
 
 The caller listens for both events. `workflows:` names the caller's own PR
@@ -2318,7 +2328,6 @@ jobs:
       contents: read
       pull-requests: write
       actions: write
-      id-token: write
     with:
       stack: bun
 ```

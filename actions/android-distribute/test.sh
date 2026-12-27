@@ -34,6 +34,8 @@ cat > "$ROOT/bin/npx" <<'FAKE'
 #!/usr/bin/env bash
 { printf 'npx'; printf '\t%s' "$@"; printf '\n'; } >> "$CALLS"
 printf 'ENV\tGOOGLE_APPLICATION_CREDENTIALS=%s\n' "${GOOGLE_APPLICATION_CREDENTIALS:-}" >> "$CALLS"
+printf 'ENV\tNPM=%s %s\n' "${npm_config_before:-}" "${npm_config_ignore_scripts:-}" >> "$CALLS"
+printf 'ENV\tGH_TOKEN=%s\n' "${GH_TOKEN:+set}" >> "$CALLS"
 # The notes file is removed when the script exits, so keep a copy to read.
 prev=""
 for a in "$@"; do
@@ -42,7 +44,13 @@ for a in "$@"; do
 done
 [ -z "${FAKE_NPX_FAIL:-}" ] || { echo "firebase failed" >&2; exit 1; }
 FAKE
-chmod +x "$ROOT/bin/gh" "$ROOT/bin/npx"
+cat > "$ROOT/bin/npm" <<'FAKE'
+#!/usr/bin/env bash
+[ -z "${FAKE_NPM_FAIL:-}" ] || exit 1
+times='{"15.32.0":"2026-01-01T00:00:00.000Z","15.32.1":"2026-01-08T00:00:00.000Z"}'
+if [ -n "${FAKE_NPM_LIST:-}" ]; then echo "[$times]"; else echo "$times"; fi
+FAKE
+chmod +x "$ROOT/bin/gh" "$ROOT/bin/npx" "$ROOT/bin/npm"
 
 # A credentials file with a recognisable body, to prove it never reaches argv.
 CREDS="$ROOT/creds.json"
@@ -57,7 +65,7 @@ new_case() {
   NOTES_SEEN="$CASE/notes-seen"
   OUT="$CASE/out"
   export CALLS NOTES_SEEN
-  unset FAKE_UPLOAD_FAIL FAKE_VIEW_FAIL FAKE_NPX_FAIL
+  unset FAKE_UPLOAD_FAIL FAKE_VIEW_FAIL FAKE_NPX_FAIL FAKE_NPM_FAIL FAKE_NPM_LIST
   export FAKE_BODY_FILE="$CASE/body"
   rm -f "$FAKE_BODY_FILE"
   ENVV=( TAG=v1.2.3 REPO=org/repo GH_TOKEN="$TOKEN" )
@@ -155,6 +163,8 @@ expect_rc 0 "one APK and an app id distribute"
 expect_calls "  upload once, distribute once" 1 1
 grep -q $'^npx\t--yes\tfirebase-tools@15.32.1\tappdistribution:distribute\tapp/build/outputs/apk/release/app-release.apk\t--app\t1:123:android:abc\t--release-notes-file\t' "$CALLS" \
   && ok "  with the pinned version, the app and the notes file" || bad "  npx arguments" "$(grep '^npx' "$CALLS")"
+grep -qx $'ENV\tNPM=2026-01-08T00:00:00.000Z true' "$CALLS" && ok "  dependencies are as of that version's day, and run no scripts" || bad "  npm settings" "$(grep NPM "$CALLS")"
+grep -qx $'ENV\tGH_TOKEN=' "$CALLS" && ok "  and it does not get the GitHub token" || bad "  GitHub token" "it was passed"
 grep -q $'\t--groups\tqa,internal$' "$CALLS" && ok "  groups are passed with the spaces removed" || bad "  groups" "$(grep '^npx' "$CALLS")"
 grep -q "^ENV"$'\t'"GOOGLE_APPLICATION_CREDENTIALS=$CREDS\$" "$CALLS" \
   && ok "  and the credentials arrive by environment" || bad "  credentials env" "$(grep GOOGLE "$CALLS")"
@@ -163,6 +173,20 @@ grep -q 'a thing' "$NOTES_SEEN" && ok "  the notes are the release body" || bad 
   && ok "  and the upload comes before the distribution" || bad "  order" "$(cut -c1-40 "$CALLS")"
 compgen -G "$CASE/android-distribute.*" > /dev/null \
   && bad "  and removes its scratch directory" "left behind" || ok "  and removes its scratch directory"
+
+new_case npm-list
+apk app/build/outputs/apk/release/app-release.apk
+run FIREBASE_APP_ID=app FIREBASE_TOOLS_VERSION=15.32.1 CREDENTIALS_FILE="$CREDS" FAKE_NPM_LIST=1
+expect_rc 0 "npm 12's list is read too"
+grep -qx $'ENV\tNPM=2026-01-08T00:00:00.000Z true' "$CALLS" && ok "  with the same day" || bad "  npm settings" "$(grep NPM "$CALLS")"
+
+new_case unpublished
+apk app/build/outputs/apk/release/app-release.apk
+run FIREBASE_APP_ID=app FIREBASE_TOOLS_VERSION=9.9.9 CREDENTIALS_FILE="$CREDS"
+expect_rc 1 "a version npm gives no day for fails"
+expect_calls "  after the upload, with nothing distributed" 1 0
+run FIREBASE_APP_ID=app FIREBASE_TOOLS_VERSION=15.32.1 CREDENTIALS_FILE="$CREDS" FAKE_NPM_FAIL=1
+expect_rc 1 "and so does an npm that does not answer"
 
 new_case no-groups
 apk app/build/outputs/apk/release/app-release.apk

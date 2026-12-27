@@ -38,9 +38,9 @@ jobs:
       - uses: actions/checkout@v7
         with: { persist-credentials: false }
 
-      # The beta plugins the shared config pins (commit-analyzer, release-notes-generator)
-      # require Node ^22.22.2 or >=24.15. Node 24 satisfies that everywhere the
-      # rest of this job needs Node, including the release config parse below.
+      # semantic-release 26 and the plugins the shared config pins (commit-analyzer,
+      # release-notes-generator) require Node >=26.13, and the rest of this job,
+      # the release config parse below included, runs on the same one.
       - uses: actions/setup-node@v7
         with:
           node-version: 26

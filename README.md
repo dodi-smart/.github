@@ -1837,13 +1837,11 @@ entries as `[exec, { successCmd: "..." }]`. `github()` takes
 `{ releasedLabels }`; pass `github({ releasedLabels: false })` in a repo
 without `release:prod` / `release:staging` labels.
 
-Two plugins in `semantic-release/package.json` are pinned to exact beta
-versions, because their stable releases cannot render this package's v10
-changelog preset. Renovate in this repo offers the matching stable release
-automatically once one exists, because the pin is exact rather than a caret
-over a prerelease. When it lands, the pins here move to stable and every
-consumer picks it up on its next release, the same way any other change here
-reaches them.
+Two plugins in `semantic-release/package.json` are pinned to exact versions,
+because older ones cannot render this package's v10 changelog preset. An exact
+pin makes each bump a pull request here, where the tests render real notes, and
+every consumer picks it up on its next release, the same way any other change
+here reaches them.
 
 Every plugin this package exports is an absolute path, resolved from inside
 this package, not a bare package name. That is what makes the composed form

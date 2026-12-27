@@ -1,3 +1,9 @@
+## [1.69.6](https://github.com/dodi-smart/.github/compare/v1.69.5...v1.69.6) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* **deps-verify:** publish the agent's work from a job of its own ([5a262fc](https://github.com/dodi-smart/.github/commit/5a262fc4daf4cc18b0338c57d60205fa6d19e885)), references [#293](https://github.com/dodi-smart/.github/issues/293)
+
 ## [1.69.5](https://github.com/dodi-smart/.github/compare/v1.69.4...v1.69.5) (2026-12-27)
 
 ### 🐛 Bug Fixes

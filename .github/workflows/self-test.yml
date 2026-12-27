@@ -615,7 +615,7 @@ jobs:
 
       # deps-verify reads its previous comment once per run, through
       # sticky-comment's own marker and bot filter (its read mode) in the gate:
-      # the judge reads the file, publish the job output, so the held-patch
+      # the judge reads the file, verdict the job output, so the held-patch
       # carry-forward never depends on what the judge read, and no inline copy
       # of the marker or the filter can drift from sticky.sh.
       - name: deps-verify reads its previous comment once, through sticky-comment
@@ -643,11 +643,14 @@ jobs:
               bad.append('the judge must read the comment the gate read (comment-file), not the API again')
           if 'steps.previous.outputs.body' not in str((gate.get('outputs') or {}).get('previous-comment', '')):
               bad.append('the gate must publish the comment it read as previous-comment')
-          pub = [x for x in verify.get('steps') or [] if x.get('id') == 'publish']
-          if not pub or 'needs.gate.outputs.previous-comment' not in str((pub[0].get('env') or {}).get('PREVIOUS', '')):
-              bad.append('publish must carry the held patch from the gate\'s previous-comment')
-          elif any(n in pub[0].get('run', '') for n in ('dodi-sticky', '/comments')):
-              bad.append('publish reads comments itself instead of through the gate\'s sticky-comment read')
+          by_id = {x.get('id'): x for x in verify.get('steps') or []}
+          if 'needs.gate.outputs.previous-comment' not in str((by_id.get('verdict', {}).get('env') or {}).get('PREVIOUS', '')):
+              bad.append('verdict must carry the held patch from the gate\'s previous-comment')
+          for sid in ('verdict', 'publish'):
+              if sid not in by_id:
+                  bad.append('the %s step is gone' % sid)
+              elif any(n in by_id[sid].get('run', '') for n in ('dodi-sticky', '/comments')):
+                  bad.append('%s reads comments itself instead of through the gate\'s sticky-comment read' % sid)
           sc = load('actions/sticky-comment/action.yml')
           if str(((sc.get('inputs') or {}).get('read') or {}).get('default')) != 'false':
               bad.append('sticky-comment read must default to false')
@@ -655,7 +658,7 @@ jobs:
               bad.append('sticky-comment must output the body it read')
           if bad:
               sys.exit('::error::' + '; '.join(bad))
-          print('deps-verify reads its previous comment once, through sticky-comment, for the judge and publish')
+          print('deps-verify reads its previous comment once, through sticky-comment, for the judge and verdict')
           PY
 
       # `sticky-comment` is read only in tag mode, which a non-empty `prompt`

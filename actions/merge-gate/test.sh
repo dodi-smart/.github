@@ -27,7 +27,7 @@ gd() { local a r='' v='' n='' g='' j=''
     case "$a" in REVIEW=*) r=${a#*=} ;; VERIFY=*) v=${a#*=} ;; RENDER=*) n=${a#*=} ;; AGE=*) g=${a#*=} ;; JUDGE=*) j=${a#*=} ;; esac
   done
   env -i PATH="$PATH" LABELS='[]' TITLE='fix: x' CHECK=success FOREIGN='' KILL='' APP_BOT='app[bot]' ISSUE_TYPE=Chore \
-    BASE_REF=develop DEFAULT_BRANCH=develop STATUSES="$(sts ${r:+"$(st 'review / verdict' "$r" 'app[bot]' 1)"} \
+    BASE_REF=develop DEFAULT_BRANCH=develop COVERS=head STATUSES="$(sts ${r:+"$(st 'review / verdict' "$r" 'app[bot]' 1)"} \
       ${v:+"$(st 'standards / verify' "$v" 'app[bot]' 2)"} ${n:+"$(st 'standards / render' "$n" 'app[bot]' 3)"} \
       ${g:+"$(st renovate/stability-days "$g" 'renovate[bot]' 4)"} ${j:+"$(st 'judge / verdict' "$j" 'app[bot]' 5)"})" \
     "$@" "$HERE/gate.sh" decide; }
@@ -59,6 +59,9 @@ decide "deps:fixed with the review asking for changes"            false 'LABELS=
 decide "deps:fixed with a pending review status"                  false 'LABELS=["deps:fixed","deps:patch"]' REVIEW=pending
 decide "fixed beside verified still waits for the review"         false 'LABELS=["deps:fixed","deps:verified","deps:patch"]'
 
+decide "verified, but for an older commit"                        false COVERS=no
+decide "verified, and which commit is not known"                  false COVERS=
+decide "fixed and approved needs no commit from the comment"      true  COVERS=no 'LABELS=["deps:fixed","deps:patch"]' REVIEW=success
 decide "verified, but the required check failed"                  false CHECK=failure
 decide "verified, but the required check is still running"        false CHECK=in_progress
 decide "verified, but the required check has not reported"        false CHECK=
@@ -373,6 +376,7 @@ decide "status: a pending from anyone holds"                       false "STATUS
 
 # `run` reads the check, the authors and the review only when a verdict label
 # makes them matter. `gh` is a stub that records its calls.
+HEAD=abc$(printf '0%.0s' $(seq 37))
 mkdir -p "$WORK/bin"
 printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >> "$STUB_CALLS"' '[ -z "${STUB_FAIL:-}" ] || [[ "$*" != *"$STUB_FAIL"* ]] || exit 1' 'case "$*" in' \
   '  *"/pulls/7 --jq"*) echo "Closes #1" ;;' \
@@ -381,9 +385,11 @@ printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >> "$STUB_CALLS"' '[ -z "${STUB_F
   '  *commit.message*) echo "$STUB_MESSAGES" ;;' \
   '  */compare/p1...*) echo "$STUB_P1" ;;' \
   '  */compare/p2...*) echo "$STUB_P2" ;;' \
-  '  */commits/abc\ --jq*) printf "%s\n" $STUB_PARENTS ;;' \
+  "  */commits/$HEAD\\ --jq*)"' printf "%s\n" $STUB_PARENTS ;;' \
   '  "api /repos/o/r --jq"*) echo "$STUB_DEFAULT" ;;' \
   '  *"/commits?"*) printf "%s\n" $STUB_AUTHORS ;;' \
+  '  */issues/7/comments*) jq -nc --arg b "$STUB_COMMENT" "[{id: 1, user: {type: \"Bot\", login: \"github-actions[bot]\"}, body: (\"<!-- dodi-sticky: deps-verify -->\\n\" + \$b)}]" ;;' \
+  '  */compare/develop...*) echo "{\"files\":[]}" ;;' \
   '  */statuses*) jq -c ".[]" <<<"$STUB_STATUSES" ;;' 'esac' > "$WORK/bin/gh"
 chmod +x "$WORK/bin/gh"
 # run LABELS AUTHORS CHECK REVIEW AGE [VAR=value ...]. The defaults are a
@@ -396,9 +402,9 @@ run() {
   local statuses; statuses=$(sts ${4:+"$(st 'review / verdict' "$4" 'app[bot]' 1)"} ${5:+"$(st renovate/stability-days "$5" 'renovate[bot]' 2)"})
   shift 5
   env -i PATH="$WORK/bin:$PATH" STUB_CALLS="$WORK/calls" STUB_CHECK="$check" STUB_STATUSES="$statuses" STUB_AUTHORS="$authors" \
-    STUB_DEFAULT=develop STUB_PARENTS='p1 p2' STUB_P1=ahead STUB_P2=ahead \
+    STUB_DEFAULT=develop STUB_PARENTS='p1 p2' STUB_P1=ahead STUB_P2=ahead STUB_COMMENT="**deps:verified** r"$'\n'"<!-- deps-head: $HEAD -->" \
     MERGEABLE=clean BASE_REF=develop DEFAULT_BRANCH=develop \
-    POLICY=deps REPO=o/r PR=7 SHA=abc LABELS="$labels" TITLE='chore(deps): update x' KILL='' APP_BOT='app[bot]' \
+    POLICY=deps REPO=o/r PR=7 SHA="$HEAD" LABELS="$labels" TITLE='chore(deps): update x' KILL='' APP_BOT='app[bot]' \
     REQUIRED_CHECK='checks / PR Checks' ALLOWED_AUTHORS='renovate[bot],dependabot[bot],github-actions[bot]' \
     GITHUB_OUTPUT="$WORK/out" "$@" "$HERE/gate.sh" run > /dev/null 2>&1
 }
@@ -412,6 +418,14 @@ check "run: no verdict label reads nothing else"                 bash -c '! grep
 run '["deps:verified","deps:minor"]' 'renovate[bot]' success '' ''
 check "run: verified reads the check and the statuses once"     bash -c 'grep -q check-runs "$1" && [ "$(grep -c "/status" "$1")" = 1 ]' _ "$WORK/calls"
 check "run: and merges"                                          grep -qx 'merge=true' "$WORK/out"
+run '["deps:verified","deps:minor"]' 'renovate[bot]' success '' '' STUB_COMMENT="**deps:verified** r"$'\n'"<!-- deps-head: ${HEAD/abc/abd} -->"
+check "run: a verdict on an older commit holds"                  bash -c 'grep -qx merge=false "$1" && grep -q "^reason=deps-verify has no verified verdict for this commit yet" "$1"' _ "$WORK/out"
+run '["deps:verified","deps:minor"]' 'renovate[bot]' success '' '' STUB_COMMENT="**deps:needs-manual** r"$'\n'"<!-- deps-head: $HEAD -->"
+check "run: a needs-manual verdict holds beside an old label"    grep -qx merge=false "$WORK/out"
+run '["deps:verified","deps:minor"]' 'renovate[bot]' success '' '' STUB_FAIL=/issues/7/comments
+check "run: and so does a verdict that cannot be read"           bash -c 'grep -qx merge=false "$1" && grep -q "^reason=could not read which commit" "$1"' _ "$WORK/out"
+run '["deps:verified","deps:minor"]' 'renovate[bot]' failure '' ''
+check "run: the comment is not read for a red check"             bash -c '! grep -q comments "$1"' _ "$WORK/calls"
 run '["deps:verified","deps:patch"]' 'renovate[bot]' success '' pending
 check "run: a pending stability-days status holds the merge"     grep -qx 'merge=false' "$WORK/out"
 # A read that fails holds: a hold, an author or a kill switch may be behind it.
@@ -429,7 +443,7 @@ run '["deps:verified","deps:patch"]' 'renovate[bot]' success '' success MERGEABL
 check "run: a conflicted PR asks for a rebase"                   grep -qx 'rebase=true' "$WORK/out"
 run '["deps:fixed","deps:patch"]' 'renovate[bot]' success success success
 check "run: the review is read from the same status read"        grep -qx 'merge=true' "$WORK/out"
-check "run: from the statuses list, which names each creator"    grep -q '/commits/abc/statuses' "$WORK/calls"
+check "run: from the statuses list, which names each creator"    grep -q "/commits/$HEAD/statuses" "$WORK/calls"
 run '["deps:fixed","deps:patch"]' 'renovate[bot]' success success '' APP_BOT='other[bot]'
 check "run: an approval the App did not post is held"            grep -q '^reason=deps:fixed waits for review / verdict to approve (it is missing) (not counted: review / verdict by app\[bot\]; only other\[bot\] posts these)$' "$WORK/out"
 

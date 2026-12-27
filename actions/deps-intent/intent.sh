@@ -21,6 +21,7 @@
 # Reads the diff from the compare API, so it needs no checkout. `run` reads its
 # inputs from the environment and writes judge/intent/update/reason to
 # $GITHUB_OUTPUT; `hash`, `rounds`, `previous` and `decide` are the parts test.sh runs.
+# `covers` is merge-gate's question: does the verdict on the PR hold for this head?
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,7 +59,32 @@ count_rounds() {
 
 # The intent hash the last deps-verify comment recorded, from that comment's body.
 previous_hash() {
-  sed -n 's/.*<!-- deps-intent: \([0-9a-f]\{64\}\) -->.*/\1/p' | sed -n 1p
+  sed -n 's/^<!-- deps-intent: \([0-9a-f]\{64\}\) -->$/\1/p' | sed -n '$p'
+}
+
+# The commit that comment judged. Both are its last lines, so the last match wins.
+previous_head() {
+  sed -n 's/^<!-- deps-head: \([0-9a-f]\{40\}\) -->$/\1/p' | sed -n '$p'
+}
+
+# The verdict that comment gives. The job writes it first, so the first match wins.
+previous_verdict() {
+  sed -n 's/^\*\*deps:\([a-z-]*\)\*\* .*/\1/p' | sed -n 1p
+}
+
+# Whether that comment says `verified` for HEAD_SHA: `head` when it judged that commit
+# or the same diff (the rule `decide` skips on), else `no`. Fails when a read does.
+# Its own verdict counts, not the label's: the label changes after the comment.
+covers() {
+  local body hash now
+  body=$(gh api "/repos/$REPO/issues/$NUMBER/comments?per_page=100" --paginate \
+           | AUTHOR='github-actions[bot]' "$HERE/../sticky-comment/sticky.sh" --body deps-verify) || return 1
+  if [ "$(previous_verdict <<<"$body")" != verified ]; then echo no; return; fi
+  if [ "$(previous_head <<<"$body")" = "$HEAD_SHA" ]; then echo head; return; fi
+  hash=$(previous_hash <<<"$body")
+  if [ -z "$hash" ]; then echo no; return; fi
+  now=$(gh api "/repos/$REPO/compare/$BASE_REF...$HEAD_SHA?per_page=100" --paginate | hash_diff) || return 1
+  if [ "$now" = "$hash" ]; then echo head; else echo no; fi
 }
 
 # The update kind: major | minor | patch | lockfile | unknown, from the shared
@@ -111,6 +137,7 @@ case "${1:-run}" in
   hash)     hash_diff; exit 0 ;;
   rounds)   count_rounds; exit 0 ;;
   previous) previous_hash; exit 0 ;;
+  covers)   : "${REPO:?}" "${NUMBER:?}" "${BASE_REF:?}" "${HEAD_SHA:?}"; covers || exit 1; exit 0 ;;
   decide) : "${UPDATE:?}" "${LABELS:?}"; VERDICT="${VERDICT:-}" ROUNDS="${ROUNDS:-0}"
           INTENT="${INTENT:-}" PREVIOUS="${PREVIOUS:-}"
           decide; printf 'judge=%s\nreason=%s\n' "$judge" "$reason"; exit 0 ;;

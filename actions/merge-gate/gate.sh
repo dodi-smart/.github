@@ -13,7 +13,8 @@
 #              is minor, patch or lockfile (deps-intent's `kind`),
 #              no `deps:needs-manual`, `renovate/stability-days` not pending, no
 #              conflict with the base (a conflict asks for a rebase instead), and
-#              `deps:verified`, or `deps:fixed` with `review / verdict`
+#              `deps:verified` given for this commit or the same diff
+#              (deps-intent's `covers`), or `deps:fixed` with `review / verdict`
 #              approving the head
 #        backmerge  the clean back-merge PR a hotfix release opens: the head ref
 #              starts with `chore/backmerge-`, the base is the default branch, no
@@ -135,7 +136,8 @@ has() { grep -qxF "$1" <<<"$labels"; }
 
 # rules sets merge, rebase, needs_review, reason and kind from POLICY, LABELS, TITLE,
 # KILL, UNREAD (what run could not read, which holds), CHECK, REVIEW, FOREIGN (commit authors outside the allowed list), for
-# deps AGE (the stability-days state) and MERGEABLE (the PR's mergeable_state),
+# deps AGE (the stability-days state), MERGEABLE (the PR's mergeable_state) and
+# COVERS (`head` when deps-verify's verdict holds for this commit),
 # for every policy but factory BASE_REF, for deps, backmerge and standards-sync
 # DEFAULT_BRANCH, for
 # backmerge and standards-sync HEAD_REF, for backmerge PARENTS (the head
@@ -244,6 +246,8 @@ rules() {
     *) reason="unknown policy '${POLICY}'"; return ;;
   esac
   if [ "$CHECK" != success ]; then reason="the required check is ${CHECK:-missing}"; return; fi
+  # A label names no commit. deps:fixed has the review's status, which is on the head.
+  if on_label_alone && [ "${COVERS:-}" != head ]; then reason="deps-verify has no verified verdict for this commit yet, only the label"; return; fi
   if reads_authors && [ -n "${FOREIGN:-}" ]; then reason="a commit is by an author this policy does not merge: $FOREIGN"; return; fi
   if [ -n "$needs_review" ]; then
     case "$REVIEW" in
@@ -294,6 +298,9 @@ base_is() {
   [ "$BASE_REF" = "$1" ] || { reason="${3:-the base is $BASE_REF, not $2 $1}"; return 1; }
 }
 
+# on_label_alone: a dependency PR that would merge on deps:verified and no status.
+on_label_alone() { [ "$POLICY" = deps ] && has deps:verified && ! has deps:fixed; }
+
 # app_pr: the PR is the org App's own; an unreadable login is a no.
 app_pr() {
   if [ -z "${APP_BOT:-}" ]; then reason="the org App's login could not be read, so the author cannot be checked"; return 1; fi
@@ -329,7 +336,7 @@ esac
 
 : "${REPO:?}" "${PR:?}" "${SHA:?}" "${POLICY:?}" "${REQUIRED_CHECK:?}"
 labels=$(jq -r '.[]' <<<"$LABELS")
-CHECK='' UNREAD='' FOREIGN='' TIER='' ISSUE_TYPE='' ISSUE_NO_TOUCH='' MERGEABLE="${MERGEABLE:-}"
+CHECK='' COVERS='' UNREAD='' FOREIGN='' TIER='' ISSUE_TYPE='' ISSUE_NO_TOUCH='' MERGEABLE="${MERGEABLE:-}"
 HEAD_REF="${HEAD_REF:-}" BASE_REF="${BASE_REF:-}" DEFAULT_BRANCH="${DEFAULT_BRANCH:-}"
 PARENTS='' P1_REL='' P2_REL='' LANE='' LANE_REASON='' STATUSES='[]'
 AUTHOR="${AUTHOR:-}" APP_BOT="${APP_BOT:-}"
@@ -406,6 +413,10 @@ read_inputs() {
     fi
     # Every status on the head with who posted it; decide's pick keeps what counts.
     STATUSES=$("$HERE/statuses.sh" read "$REPO" "$SHA") || UNREAD="the commit statuses"
+    if on_label_alone && [ "$CHECK" = success ]; then
+      COVERS=$(NUMBER="$PR" HEAD_SHA="$SHA" BASE_REF="$BASE_REF" "$HERE/../deps-intent/intent.sh" covers) \
+        || UNREAD="which commit deps:verified was given for"
+    fi
   fi
 }
 # As the workflows' own `if:` compares it, whatever the case.

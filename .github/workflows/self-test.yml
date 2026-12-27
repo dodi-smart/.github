@@ -100,6 +100,30 @@ jobs:
           fi
           echo "no file cites a private decision record or repo"
 
+      # The step above reads files; private-names.yml reads the text around them.
+      # AGENTS.md has the reason for each rule.
+      - name: The private-name check runs on every edit and takes its list from a secret
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import sys
+          from lib import load, checkout_ok, D
+          doc = load('.github/workflows/private-names.yml')
+          steps = doc['jobs']['check']['steps']
+          bad = []
+          if set(doc[True]) != {'pull_request'}:
+              bad.append('it must run on pull_request alone: pull_request_target hands the list to a fork')
+          if not {'opened', 'reopened', 'synchronize', 'edited'} <= set((doc[True].get('pull_request') or {}).get('types') or []):
+              bad.append('it must run when a pull request is opened, reopened, pushed to and edited')
+          if not checkout_ok(steps[0]) or steps[0]['with'].get('fetch-depth') != 0:
+              bad.append('it must start with a checkout of the whole history that keeps no token')
+          if steps[1].get('run') != './actions/private-names/check.sh' or steps[1].get('env') != {'NAMES': D + 'secrets.PRIVATE_NAMES }}'}:
+              bad.append('it must run actions/private-names/check.sh with NAMES from secrets.PRIVATE_NAMES and nothing else')
+          if bad:
+              sys.exit('::error::private-names.yml: ' + '; '.join(bad))
+          print('private-names.yml runs on every push and edit, reads every commit and takes its list from a secret')
+          PY
+
       # A download without retries turns one network blip into a red job on
       # every repo at once; an API call without a time limit hangs a job until
       # its timeout. Every shipped curl carries one or the other, a download both.
@@ -2264,6 +2288,7 @@ jobs:
               ('publish-release.yml', 'release'): 'the public repo releases itself, so hosted like self-test',
               ('promote.yml', 'promote'): 'the public repo moves its own tag, so hosted like self-test',
               ('release-canary.yml', 'result'): 'the public repo posts its own status, so hosted like self-test',
+              ('private-names.yml', 'check'): 'reads the public repo\'s own pull requests, so hosted like self-test',
               ('supabase-deploy.yml', 'deploy'): 'holds a production Supabase token, which belongs on a throwaway VM',
           }
           # The iOS half: Apple targets link on macOS only, and these jobs run only

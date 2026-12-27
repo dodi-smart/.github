@@ -87,6 +87,7 @@ caller keeps working.
 | `release.yml` | push to a release branch | semantic-release, single or multi-module |
 | `release-completed.yml` | called as the last job of a release caller | Starts the organisation's release watcher for this repository once every deliver job has finished, so a release that delivered nothing is found in minutes. The watcher is the variable `RELEASE_WATCH_REPO`, told by a `release-completed` repository_dispatch with an org App token for that repository alone; unset, nothing is sent. A failed send only warns |
 | `release-canary.yml` | dispatched by this repo's `Publish release` | Runs `pr-checks.yml` end to end against a release's pinned commit and posts the `release-canary` commit status that `Promote` reads. Not for callers |
+| `private-names.yml` | this repo's own pull requests: opened, reopened, pushed or edited | Fails when a commit message, the title or the body holds a name from the `PRIVATE_NAMES` secret, and says which one without printing the name. Not for callers |
 | `supabase-deploy.yml` | called after `release.yml` | Pushes a Supabase project's schema and functions for the tag a release just cut. With `staging-product`, a staging that sleeps gets the deploy when it wakes |
 | `staging-on-label.yml` | `agent:staging` on a pull request | Wakes the product's staging for a review, says on the pull request until when it is held, and clears the label. See [Wake staging for a review](#wake-staging-for-a-review) |
 | `android-deploy.yml` | called after `release.yml` | Builds the signed release APK for the tag a release just cut, attaches it to the GitHub Release and, if asked, distributes it through Firebase App Distribution. Signing material comes from 1Password |
@@ -2784,6 +2785,14 @@ validates the Renovate preset, and runs `hk check --all`. That runs shellcheck,
 arbitre (workflow correctness and security, config in
 `.github/arbitre.yaml`), typos and the whitespace and merge-marker checks
 defined in `hk.pkl`.
+
+`Private names` reads the text around the files: the commit messages, title and
+body of every pull request here, again on each edit. Its list is the
+organisation secret `PRIVATE_NAMES`, one name per line, any case, each spelling
+on its own line. The secret must be available to this repository, which is
+public. When it is empty, or the pull request comes from a fork, the run passes
+with a warning that nothing was checked, so read that text yourself before you
+merge. It does not see text typed into the merge dialog.
 
 ### Mirror-sync merge
 

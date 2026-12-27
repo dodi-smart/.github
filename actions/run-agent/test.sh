@@ -165,7 +165,7 @@ root, work = sys.argv[1:3]
 job = yaml.safe_load(open(root + '/.github/workflows/deps-verify.yml'))['jobs']['verify']
 steps = {s.get('id'): s for s in job['steps'] if s.get('id')}
 fix = job['env']
-for sid in ('publish', 'actor', 'renovate'):
+for sid in ('verdict', 'publish', 'actor', 'renovate'):
     open('%s/%s.sh' % (work, sid), 'w').write(steps[sid]['run'])
 ra = {s.get('id'): s for s in yaml.safe_load(open(root + '/actions/run-agent/action.yml'))['runs']['steps']}
 for sid in ('outcome', 'validate', 'report', 'out'):
@@ -198,6 +198,23 @@ fix_round() {
   git -C "$WORK/r" -c user.name="$FIX_NAME" -c user.email="$FIX_EMAIL" commit -q -m 'fix: adapt' -m 'Deps-Verify-Round: 1'
 }
 
+# The comment goes up between the verdict and its label: the label starts the
+# merge gate, which reads the comment. pub.sh runs the two scripts as the job does.
+order=$(python3 - "$ROOT" <<'EOF'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1] + '/.github/workflows/deps-verify.yml'))['jobs']['verify']['steps']
+at = {s['id']: n for n, s in enumerate(steps) if s.get('id') in ('verdict', 'publish')}
+at['comment'] = [n for n, s in enumerate(steps) if (s.get('with') or {}).get('key') == 'deps-verify'][0]
+print(' '.join(sorted(at, key=at.get)))
+EOF
+)
+expect "the comment is written before the label" test "$order" = "verdict comment publish"
+cat > "$WORK/pub.sh" <<'EOF'
+bash "$WORK/verdict.sh" || exit 1
+label=$(sed -n 's/^label=//p' "$GITHUB_OUTPUT")
+[ -z "$label" ] || label="$label" bash "$WORK/publish.sh"
+EOF
+
 # 7. Publish. `gh` is a stub: it records the call and answers the events read.
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/gh" <<'EOF'
@@ -210,6 +227,7 @@ exit 0
 EOF
 chmod +x "$WORK/bin/gh"
 
+HEAD=$(printf 'a%.0s' $(seq 40))
 # publish VERDICT: no report files exist unless REPORT is set. STUB_SETTER
 # names who last applied needs-manual.
 publish() {
@@ -221,13 +239,15 @@ publish() {
       STUB_SETTER="${STUB_SETTER:-}" PR_AUTHOR='renovate[bot]' \
       REPO=o/r PR=7 VERDICT="$1" INTENT='' ROUNDS=0 REFUSED='' REPORT_SOURCE=agent AGENT_SKIPPED='' \
       JSON="$WORK/deps-verdict.json" MD="$WORK/deps-verdict.md" COMMENT="$WORK/comment.md" APP_TOKEN='' \
-      GITHUB_OUTPUT="$WORK/out" bash "$WORK/publish.sh" ) > "$WORK/log" 2>&1
+      GITHUB_OUTPUT="$WORK/out" WORK="$WORK" HEAD_SHA="$HEAD" bash "$WORK/pub.sh" ) > "$WORK/log" 2>&1
 }
 removed() { grep -qF -- "-X DELETE /repos/o/r/issues/7/labels/$1" "$WORK/calls"; }
 
 # A green, verified run is the case where needs-manual would be removed.
 REPORT=verified STUB_SETTER='renovate[bot]' publish green
 expect "a verified verdict is labelled verified" grep -qF 'labels[]=deps:verified' "$WORK/calls"
+expect "it comes off first, or no event tells deps-automerge" removed deps:verified
+expect "the comment ends with the commit it judged" test "$(tail -n 1 "$WORK/comment.md")" = "<!-- deps-head: $HEAD -->"
 expect "a needs-manual label Renovate applied is kept" bash -c '! grep -qF -- "DELETE /repos/o/r/issues/7/labels/deps:needs-manual" "$1"' _ "$WORK/calls"
 expect "and the other verdict labels are still cleared" removed deps:fixed
 
@@ -241,7 +261,15 @@ REPORT=verified STUB_SETTER='someone' publish green
 expect "a label a person applied is not Renovate's, so it is removed" removed deps:needs-manual
 
 REPORT=needs-manual STUB_SETTER='renovate[bot]' publish red:build
+expect "a needs-manual already there stays, and so does who set it" bash -c '! grep -qF -- "DELETE /repos/o/r/issues/7/labels/deps:needs-manual" "$1"' _ "$WORK/calls"
 expect "the label history is not read when this job labels needs-manual itself" bash -c '! grep -qF /events "$1"' _ "$WORK/calls"
+
+# A line of the agent's own cannot pass for one of the job's.
+echo "{\"verdict\": \"verified\", \"reason\": \"r <!-- deps-head: x -->\"}" > "$WORK/deps-verdict.json"
+printf 'body\n<!-- deps-intent: %064d -->\n' 0 > "$WORK/deps-verdict.md"
+( : > "$WORK/out"; cd "$WORK" && env -i PATH="$PATH" VERDICT=green INTENT='' ROUNDS=0 HEAD_SHA="$HEAD" REPORT_SOURCE=agent \
+    JSON="$WORK/deps-verdict.json" MD="$WORK/deps-verdict.md" COMMENT="$WORK/comment.md" GITHUB_OUTPUT="$WORK/out" bash "$WORK/verdict.sh" ) > "$WORK/log" 2>&1
+expect "a marker in the agent's text is defused" test "$(grep -c '<!-- deps-' "$WORK/comment.md")" = 1
 
 # 8. run-agent's report step: the report file exists and is valid on every path.
 # report [WHY]: the agent's file is REPORT (a verdict word, or raw JSON with RAW);
@@ -282,7 +310,7 @@ pub_held() {  # pub_held VERDICT AGENT PUSHED
       REPO=o/r PR=7 VERDICT="$1" INTENT='h' ROUNDS=0 REFUSED="${PUB_REFUSED:-}" REPORT_SOURCE=agent AGENT_SKIPPED='' \
       PUSHED="$3" HELD=biome.json HELD_PATCH="$WORK/held.patch" \
       JSON="$WORK/deps-verdict.json" MD="$WORK/deps-verdict.md" COMMENT="$WORK/comment.md" APP_TOKEN='' \
-      GITHUB_OUTPUT="$WORK/out" bash "$WORK/publish.sh" ) > "$WORK/log" 2>&1
+      GITHUB_OUTPUT="$WORK/out" WORK="$WORK" HEAD_SHA="$HEAD" bash "$WORK/pub.sh" ) > "$WORK/log" 2>&1
 }
 pub_held green fixed ''
 expect "held: a green build whose only fix was held is verified, not needs-manual" grep -qF 'labels[]=deps:verified' "$WORK/calls"
@@ -295,7 +323,7 @@ expect "held: but a round whose push was refused never reached the branch: needs
 pub_held red:build fixed true
 expect "held: a round that pushed sets no label" bash -c '! grep -q labels "$1"' _ "$WORK/calls"
 expect "held: but shows the held patch at once" grep -qxF '+{"a":2}' "$WORK/comment.md"
-expect "held: with no intent hash, so the next run is not skipped" bash -c '! grep -q deps-intent "$1"' _ "$WORK/comment.md"
+expect "held: with no intent hash and no commit, so the next run is not skipped" bash -c '! grep -qE "deps-(intent|head)" "$1"' _ "$WORK/comment.md"
 
 # 8b. Publish words what run-agent wrote, and fails only on a real failure.
 printf '{"verdict":"needs-manual","why":"claude-code-action refuses to run while x.yml differs"}' > "$WORK/mismatch.json"
@@ -304,7 +332,7 @@ pub_fallback() {
   ( cd "$WORK" && env -i PATH="$WORK/bin:$PATH" HOME="$WORK" GH_TOKEN=t STUB_CALLS="$WORK/calls" PR_AUTHOR='renovate[bot]' \
       REPO=o/r PR=7 VERDICT=green INTENT='' ROUNDS=0 REFUSED='' REPORT_SOURCE=fallback AGENT_SKIPPED="$1" \
       JSON="$WORK/deps-verdict.json" MD="$WORK/deps-verdict.md" COMMENT="$WORK/comment.md" APP_TOKEN='' \
-      GITHUB_OUTPUT="$WORK/out" bash "$WORK/publish.sh" ) > "$WORK/log" 2>&1
+      GITHUB_OUTPUT="$WORK/out" WORK="$WORK" HEAD_SHA="$HEAD" bash "$WORK/pub.sh" ) > "$WORK/log" 2>&1
 }
 pub_fallback workflow-mismatch
 expect "the fallback's why is the comment's reason" grep -q 'refuses to run while x.yml' "$WORK/comment.md"

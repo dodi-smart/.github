@@ -132,6 +132,8 @@ prev "no comment"                      ""    ""
 prev "hash read from the comment"      "$H1" "$(printf '**deps:verified** ok\n<!-- deps-intent: %s -->' "$H1")"
 prev "comment from before the marker"  ""    "**deps:verified** ok"
 prev "a short or malformed hash"       ""    "<!-- deps-intent: abc -->"
+prev "the job's line is the last one"  "$H1" "$(printf '<!-- deps-intent: %s -->\ntext\n<!-- deps-intent: %s -->' "$H2" "$H1")"
+prev "a hash inside a held patch"      ""    "$(printf '+<!-- deps-intent: %s -->' "$H1")"
 
 # A run reads the comment from comment-file when the caller names one, and
 # never calls the API for it; without one it reads it through the API.
@@ -140,9 +142,10 @@ cat > "$STUB/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
   *labels*)   echo '[]' ;;
-  *compare*)  echo '{"files":[{"filename":"src/a.ts","patch":"+x"}]}' ;;
+  *compare*)  [ -z "${GH_NO_COMPARE:-}" ] || exit 1
+              echo '{"files":[{"filename":"src/a.ts","patch":"+x"}]}' ;;
   *comments*) [ -z "${GH_NO_COMMENTS:-}" ] || exit 1
-              jq -nc --arg b "$COMMENT" '[{id:1,user:{type:"Bot"},body:("<!-- dodi-sticky: deps-verify -->\n"+$b)}]' ;;
+              jq -nc --arg b "$COMMENT" --arg by "${STUB_LOGIN:-github-actions[bot]}" '[{id:1,user:{type:"Bot",login:$by},body:("<!-- dodi-sticky: deps-verify -->\n"+$b)}]' ;;
   *) exit 1 ;;
 esac
 GH
@@ -158,6 +161,31 @@ printf '<!-- deps-intent: %s -->' "$H2" > "$STUB/prev.md"
 run_prev "comment-file is read, the API never asked"  "$H2"   COMMENT_FILE="$STUB/prev.md" GH_NO_COMMENTS=1
 run_prev "a named file that is missing is no comment" none    COMMENT_FILE="$STUB/missing.md" GH_NO_COMMENTS=1
 run_prev "no comment-file reads it through the API"   "$H1"
+
+# covers: merge-gate asks whether the verdict on the PR holds for this head.
+HEAD_A=$(printf 'a%.0s' $(seq 40)) HEAD_B=$(printf 'b%.0s' $(seq 40))
+NOW=$(printf '{"files":[{"filename":"src/a.ts","patch":"+x"}]}' | hash_of)
+covers() {  # covers NAME WANT COMMENT [VAR=value ...]: WANT is head, no or fail
+  local name="$1" want="$2" body="$3" got; shift 3
+  got=$(env PATH="$STUB:$PATH" REPO=o/r BASE_REF=main HEAD_SHA="$HEAD_A" NUMBER=1 COMMENT="$body" "$@" "$HERE/intent.sh" covers 2>/dev/null) || got=fail
+  if [ "$got" = "$want" ]; then ok "$(printf '%-52s -> %s' "covers: $name" "$got")"
+  else bad "$(printf '%-52s -> %s (wanted %s)' "covers: $name" "${got:-<none>}" "$want")"; fi
+}
+# said VERDICT HASH HEAD: a comment as deps-verify writes it; an empty part is left out.
+said() { printf '**deps:%s** r\n\nbody\n' "$1"; [ -z "$2" ] || printf '\n<!-- deps-intent: %s -->\n' "$2"; [ -z "$3" ] || printf '\n<!-- deps-head: %s -->\n' "$3"; }
+covers "the commit the comment judged"       head "$(said verified '' "$HEAD_A")"
+covers "an older commit"                     no   "$(said verified '' "$HEAD_B")"
+covers "a rebase of the same diff"           head "$(said verified "$NOW" "$HEAD_B")"
+covers "an older commit with another diff"   no   "$(said verified "$H1" "$HEAD_B")"
+covers "a comment from before the head line" head "$(said verified "$NOW" '')"
+covers "a comment with neither"              no   "$(said verified '' '')"
+covers "this commit, judged needs-manual"    no   "$(said needs-manual "$NOW" "$HEAD_A")"
+covers "the job's verdict is the first one"  no   "$(said needs-manual "$NOW" "$HEAD_A" | sed 's/^body$/**deps:verified** x/')"
+covers "the job's commit is the last one"    no   "$(said verified '' "$HEAD_A"; printf '<!-- deps-head: %s -->' "$HEAD_B")"
+covers "a pushed round, not judged yet"      no   "**Fix round pushed.** The new head is verified next."
+covers "another bot's comment"               no   "$(said verified '' "$HEAD_A")" STUB_LOGIN='other[bot]'
+covers "a comment that cannot be read"       fail "$(said verified '' "$HEAD_A")" GH_NO_COMMENTS=1
+covers "a diff that cannot be read"          fail "$(said verified "$NOW" '')" GH_NO_COMPARE=1
 
 
 # The update kind, from labels first and a Dependabot title otherwise. Nothing

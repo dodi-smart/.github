@@ -308,7 +308,7 @@ jobs:
 
       # The last deps-verify comment, read once for the whole run through the
       # sticky comment's own marker and bot filter: the judge reads its intent
-      # hash from the file, publish its held patch from the job output. A read
+      # hash from the file, verdict its held patch from the job output. A read
       # that fails is no comment: the judge does not skip and nothing carries.
       - id: previous
         if: steps.ci.outputs.ready == 'true'
@@ -734,7 +734,7 @@ jobs:
             Do not comment on, label, merge or approve the pull request yourself.
 
       # Lock file maintenance has no agent report. A green build is `verified`
-      # with this fixed verdict, written where the agent's would be, so publish
+      # with this fixed verdict, written where the agent's would be, so verdict
       # has one path.
       - if: needs.gate.outputs.judge == 'lockfile'
         run: |
@@ -806,14 +806,16 @@ jobs:
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
           permissions: issues:write pull-requests:write
 
-      # The label and the comment are set HERE, from the verdict files, never by
-      # the agent. One label, the others removed, so a PR never carries two
+      # The verdict is written HERE and in `publish`, from the verdict files,
+      # never by the agent. One label, the others removed, so a PR never carries two
       # verdicts. A build that is red and was not fixed is needs-manual whatever
       # the agent wrote, and a branch that carries fix commits is `fixed`, never
       # `verified`, so a later automerge rule can tell the two apart.
       #
-      # Every comment carries the intent hash, a hidden line the next run reads
-      # to tell a rebase of the same update from a new one.
+      # Every comment carries two hidden lines: the intent hash, which the next
+      # run reads to tell a rebase of the same update from a new one, and the
+      # commit it judged. merge-gate takes `deps:verified` for a head only when
+      # one of them matches it. Nothing the agent wrote can hold such a line.
       #
       # Skipped when this run pushed: the push starts a new run on the new head,
       # and that run's verdict is the one that counts.
@@ -822,7 +824,7 @@ jobs:
       # comment then shows the held patch at once, with no label and no intent
       # hash (so the next run is not skipped), and the next run carries the
       # patch forward for as long as it still applies to the branch.
-      - id: publish
+      - id: verdict
         if: ${{ !cancelled() && steps.open.outputs.found == 'true' && (steps.push.outputs.pushed != 'true' || steps.push.outputs.held != '') }}
         env:
           PUSHED:   ${{ steps.push.outputs.pushed }}
@@ -832,13 +834,12 @@ jobs:
           # the same string in ci mode, so it stands in; both empty means unknown.
           VERDICT:  ${{ steps.result.outputs.verdict || needs.gate.outputs.verdict }}
           INTENT:   ${{ needs.gate.outputs.intent }}
+          HEAD_SHA: ${{ needs.gate.outputs.head-sha }}
           ROUNDS:   ${{ steps.facts.outputs.fix-rounds }}
           REFUSED:  ${{ steps.push.outputs.refused }}
-          PR_AUTHOR: ${{ needs.gate.outputs.author }}
           JSON:     ${{ runner.temp }}/agent-out/deps-verdict.json
           MD:       ${{ runner.temp }}/agent-out/deps-verdict.md
           COMMENT:  ${{ runner.temp }}/deps-comment.md
-          APP_TOKEN: ${{ steps.app-token.outputs.token }}
           # `fallback` when run-agent wrote the report; `workflow-mismatch` when
           # the agent was not started on purpose. Empty when it never ran.
           REPORT_SOURCE: ${{ steps.agent.outputs.report }}
@@ -906,13 +907,41 @@ jobs:
           fi
 
           {
-            printf '**deps:%s** %s\n\n' "$label" "$reason"
-            cat "$MD"
+            { printf '**deps:%s** %s\n\n' "$label" "$reason"; cat "$MD"; } | sed 's/<!--/<!‐-/g'
             [ -z "${REFUSED:-}" ] || printf '\nA fix was prepared but not pushed: %s.\n' "$REFUSED"
             cat "$HELD_BLOCK"
           } > "$COMMENT"
           [ -z "$INTENT" ] || printf '\n<!-- deps-intent: %s -->\n' "$INTENT" >> "$COMMENT"
+          printf '\n<!-- deps-head: %s -->\n' "$HEAD_SHA" >> "$COMMENT"
+          echo "label=$label" >> "$GITHUB_OUTPUT"
 
+          # Red after the comment, so the PR says why: no report at all, or one
+          # run-agent had to write. The deliberate skip (the workflow file
+          # mismatch) is a reason, not a failure.
+          if [ "$missing" = true ] || { [ "${REPORT_SOURCE:-}" = fallback ] && [ -z "${AGENT_SKIPPED:-}" ]; }; then
+            echo "::error title=No verification report::$reason"
+            echo "failed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # One comment per pull request, rewritten by every later run. Renovate
+      # rebases a long-lived PR repeatedly, and stacked verdict tables are how a
+      # report stops being read.
+      - if: ${{ !cancelled() && steps.verdict.outcome == 'success' }}
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       deps-verify
+          number:    ${{ needs.gate.outputs.number }}
+          body-file: ${{ runner.temp }}/deps-comment.md
+
+      # After the comment: the label starts deps-automerge, whose gate reads it.
+      - id: publish
+        if: ${{ !cancelled() && steps.verdict.outputs.label != '' }}
+        env:
+          label:     ${{ steps.verdict.outputs.label }}
+          PR_AUTHOR: ${{ needs.gate.outputs.author }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
           # Labels with the App's token when there is one, so a repo that has
           # never seen `deps:fixed` gets it created on first use.
           export GH_TOKEN="${APP_TOKEN:-$GH_TOKEN}"
@@ -934,30 +963,15 @@ jobs:
             fi
           fi
           for old in deps:verified deps:fixed deps:needs-manual; do
-            [ "$old" = "deps:$label" ] && continue
+            # GitHub fires no event for a label that is already there, and
+            # deps-automerge waits for one, so `verified` comes off first.
+            [ "$old" = "deps:$label" ] && [ "$label" != verified ] && continue
             [ "$old" = "$keep" ] && continue
             gh api -X DELETE "/repos/$REPO/issues/$PR/labels/$old" >/dev/null 2>&1 || true
           done
           gh api "/repos/$REPO/issues/$PR/labels" -f "labels[]=deps:$label" >/dev/null
           echo "verdict label: deps:$label"
           echo "label=$label" >> "$GITHUB_OUTPUT"
-          # Red after the comment, so the PR says why: no report at all, or one
-          # run-agent had to write. The deliberate skip (the workflow file
-          # mismatch) is a reason, not a failure.
-          if [ "$missing" = true ] || { [ "${REPORT_SOURCE:-}" = fallback ] && [ -z "${AGENT_SKIPPED:-}" ]; }; then
-            echo "::error title=No verification report::$reason"
-            echo "failed=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      # One comment per pull request, rewritten by every later run. Renovate
-      # rebases a long-lived PR repeatedly, and stacked verdict tables are how a
-      # report stops being read.
-      - if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
-        uses: dodi-smart/.github/actions/sticky-comment@v1
-        with:
-          key:       deps-verify
-          number:    ${{ needs.gate.outputs.number }}
-          body-file: ${{ runner.temp }}/deps-comment.md
 
       # A `deps:fixed` PR merges only after pr-review approves the fix commits
       # (deps-automerge reads `review / verdict`). Asked for after the comment,
@@ -971,8 +985,8 @@ jobs:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
 
-      # Red after the comment is up; publish decides when.
-      - if: ${{ !cancelled() && steps.publish.outputs.failed == 'true' }}
+      # Red after the comment is up; verdict decides when.
+      - if: ${{ !cancelled() && steps.verdict.outputs.failed == 'true' }}
         run: exit 1
 
   # Clears `agent:review` after every labelled run that is deps-verify's to

@@ -2256,7 +2256,10 @@ Which runner it takes:
   of every file except lockfiles and records the hash in the comment. When the
   build is green, the PR already carries `deps:verified` (or `deps:fixed` with its
   fix commits still on the branch) and the hash is the same, `verify` does not
-  start, and the label and comment stay. A changed diff, a missing record, or any
+  start, and the label and comment stay. The comment also names the commit it
+  judged: `deps:verified` merges a head only when that comment says verified and
+  that commit or that hash matches, so the label never carries over to a new
+  diff. A changed diff, a missing record, or any
   red build goes to the agent, as does a repo that builds here, since there is no
   verdict to trust yet.
 - **Lock file maintenance is judged by the build.** A green build with only

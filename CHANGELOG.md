@@ -1,3 +1,9 @@
+## [1.69.2](https://github.com/dodi-smart/.github/compare/v1.69.1...v1.69.2) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* harden the git calls and reads the merge and push guards depend on ([#306](https://github.com/dodi-smart/.github/issues/306)) ([dcce29a](https://github.com/dodi-smart/.github/commit/dcce29a1636cc47a1e157a9c93aad5702287fdd8))
+
 ## [1.69.1](https://github.com/dodi-smart/.github/compare/v1.69.0...v1.69.1) (2026-12-26)
 
 ### ⚡ Performance Improvements

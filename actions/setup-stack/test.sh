@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for envfile.sh, bun-version.sh, defaults.sh, rust-target-guard.sh and the resolve and next steps.
+# Tests for envfile.sh, bun-version.sh, defaults.sh, rust-target-guard.sh and the sparse repair, resolve and next steps.
 #
 # Run: actions/setup-stack/test.sh
 set -uo pipefail
@@ -76,13 +76,14 @@ check "mise latest passes through" "latest mise.toml" "$(resolve "$d" auto)"
 d="$(fx)"; printf '[settings]\nbun = "7.7.7"\n' > "$d/mise.toml"
 check "no bun under [tools] -> latest" "latest none" "$(resolve "$d" auto)"
 
-# --- action.yml, read once: the resolve and next scripts, setup-bun's no-cache, who saves, and the wiring.
+# --- action.yml, read once: the sparse repair, resolve and next scripts, setup-bun's no-cache, who saves, and the wiring.
 python3 - "$HERE/action.yml" "$TMP" <<'EOF'
 import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 steps = doc['runs']['steps']
 for id in ('resolve', 'next'):
     open(f'{sys.argv[2]}/{id}.sh', 'w').write([s for s in steps if s.get('id') == id][0]['run'])
+open(f'{sys.argv[2]}/heal.sh', 'w').write([s for s in steps if 'sparse-checkout disable' in str(s.get('run', ''))][0]['run'])
 bun = [s for s in steps if str(s.get('uses', '')).startswith('oven-sh/setup-bun@')][0]
 open(f'{sys.argv[2]}/bun-no-cache', 'w').write(str(bun['with'].get('no-cache', '')))
 # Only cache_save decides who writes: ~/.konan restores where it is false and
@@ -479,6 +480,58 @@ check "guard: ...the file is gone"                   gone "$(gone "$g/target")"
 git -C "$g" init -q && ln -s "$TMP/store" "$g/target" && git -C "$g" add target
 check "guard: a target link the repo tracks is kept"  "0 0" "$(guard "$g")"
 check "guard: ...still a link"                        yes "$([ -L "$g/target" ] && echo yes)"
+
+# --- the sparse repair, on a blob-less, non-cone sparse clone of a private repo
+# whose host refuses a request with two Authorization headers, as GitHub does.
+# `kept` is what actions/checkout leaves when it keeps its credentials: the same
+# header, in a file .git/config includes.
+hgit() { env -u GIT_DIR HOME="$TMP" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git "$@"; }
+basic="$(printf 'x-access-token:job-token' | base64 | tr -d '\n')"
+hgit init -q "$TMP/seed"
+mkdir -p "$TMP/seed/src"; echo keep > "$TMP/seed/keep.txt"; echo widened > "$TMP/seed/src/app.txt"
+hgit -C "$TMP/seed" add . && hgit -C "$TMP/seed" -c user.name=t -c user.email=t@t.test commit -qm one
+hgit clone -q --bare "$TMP/seed" "$TMP/host/repo.git"
+hgit -C "$TMP/host/repo.git" config uploadpack.allowFilter true
+python3 "$HERE/__fixtures__/private-git.py" "$TMP/host/repo.git" "basic $basic" "$TMP/port" 2> "$TMP/host.log" &
+host_pid=$!
+trap 'kill "$host_pid" 2>/dev/null; rm -rf "$TMP"' EXIT
+for _ in $(seq 100); do [ ! -s "$TMP/port" ] || break; sleep 0.1; done
+host="http://127.0.0.1:$(cat "$TMP/port")"
+ws="$TMP/ws"
+sparse_ws() { # kept|dropped -> a workspace an earlier job left sparse
+  rm -rf "$ws"
+  hgit clone -q --filter=blob:none --no-checkout "file://$TMP/host/repo.git" "$ws"
+  hgit -C "$ws" config core.sparseCheckout true
+  mkdir -p "$ws/.git/info"; echo /keep.txt > "$ws/.git/info/sparse-checkout"
+  hgit -C "$ws" checkout -q
+  hgit -C "$ws" remote set-url origin "$host/repo.git"
+  [ "$1" = kept ] || return 0
+  printf '[http "%s/"]\n\textraheader = AUTHORIZATION: basic %s\n' "$host" "$basic" > "$TMP/credentials"
+  hgit -C "$ws" config "includeIf.gitdir:$(cd "$ws/.git" && pwd -P).path" "$TMP/credentials"
+}
+heal() { # [token] -> "exit status, src/app.txt"
+  local rc=0
+  (cd "$ws" && env -i PATH="$PATH" HOME="$TMP" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+    GH_TOKEN="${1:-job-token}" SERVER_URL="$host" bash "$TMP/heal.sh") > "$TMP/heal.log" 2>&1 || rc=$?
+  printf '%s %s' "$rc" "$(cat "$ws/src/app.txt" 2>/dev/null || echo missing)"
+}
+healed() { grep -c '::notice::healing' "$TMP/heal.log"; }
+for creds in dropped kept; do
+  sparse_ws "$creds"
+  check "sparse, credentials $creds: starts without the file" missing "$(cat "$ws/src/app.txt" 2>/dev/null || echo missing)"
+  check "sparse, credentials $creds: the tree is widened"  "0 widened" "$(heal)"
+  check "sparse, credentials $creds: ...the token is not in .git/config" 0 "$(grep -c "$basic" "$ws/.git/config")"
+  # What the next checkout does: it drops the worktree config, and must not find the flag again.
+  hgit -C "$ws" config --unset extensions.worktreeConfig
+  check "sparse, credentials $creds: ...and stays off" "" "$(hgit -C "$ws" config --get core.sparseCheckout | grep true)"
+  check "sparse, credentials $creds: ...so a second job repairs nothing" "0 widened 0" "$(heal) $(healed)"
+done
+# A repair that fails must leave a workspace the next one still repairs.
+sparse_ws dropped
+check "sparse: a repair that cannot fetch fails the job"  "1 missing" "$(heal wrong-token)"
+check "sparse: ...saying what to do"                      1 "$(grep -c '::error::could not widen' "$TMP/heal.log")"
+check "sparse: ...and the next one repairs it"            "0 widened" "$(heal)"
+check "sparse: outside a repository nothing happens" "0 missing 0" "$(rm -rf "$ws"; mkdir "$ws"; heal) $(healed)"
 
 echo "setup-stack: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

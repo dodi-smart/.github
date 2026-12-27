@@ -240,6 +240,13 @@ runs:
     # Username". The job token is handed to this one git command through
     # GIT_CONFIG_* env, never written to .git/config or put on the command line,
     # where another job on the same machine could read it.
+    #
+    # A checkout that did keep its credentials set the same header, and git sends
+    # every value it finds: GitHub answers two with a 400. The empty value first
+    # drops the ones read before it, whichever file they came from.
+    #
+    # The flag goes last: it is what says a repair is needed, so one that fails
+    # must leave it set for the next.
     - if: runner.environment == 'self-hosted'
       shell: bash
       env:
@@ -249,17 +256,19 @@ runs:
         set -euo pipefail
         if [ "$(git config --local --get core.sparseCheckout 2>/dev/null)" = true ]; then
           echo "::notice::healing a sparse workspace left by an earlier job"
-          git config --local --unset core.sparseCheckout
           # `tr`, not `base64 -w0`: BSD base64 on a macOS runner has no -w.
           basic="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
           echo "::add-mask::$basic"
-          if ! GIT_CONFIG_COUNT=1 \
+          if ! GIT_CONFIG_COUNT=2 \
                GIT_CONFIG_KEY_0="http.$SERVER_URL/.extraheader" \
-               GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $basic" \
+               GIT_CONFIG_VALUE_0="" \
+               GIT_CONFIG_KEY_1="http.$SERVER_URL/.extraheader" \
+               GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $basic" \
                git sparse-checkout disable; then
             echo "::error::could not widen the sparse workspace an earlier job left on this runner. Clear the runner's workspace for this repo and re-run."
             exit 1
           fi
+          git config --local --unset core.sparseCheckout
         fi
 
     - id: resolve

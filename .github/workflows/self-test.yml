@@ -350,6 +350,9 @@ jobs:
           hold = [s for s in yaml.safe_load(open('.github/workflows/pr-iterate.yml'))['jobs']['fix']['steps'] if s.get('id') == 'holdout']
           if not hold or 'needs.gate.outputs.issue' not in str((hold[0].get('with') or {}).get('issue', '')):
               bad.append('pr-iterate fix: the holdout step must pass the PR issue')
+          fixpush = [s for s in yaml.safe_load(open('.github/workflows/pr-iterate.yml'))['jobs']['fix']['steps'] if s.get('id') == 'push']
+          if not fixpush or "steps.holdout.outcome == 'success'" not in str(fixpush[0].get('if', '')):
+              bad.append('pr-iterate fix: the push step must not run without the holdout list')
           # Round 0 and every push-round round pass the test-weakening guard, and
           # no caller can switch it off: a guard an input disables is advice.
           for f, needle in (('actions/push-round/round.sh', '"$HERE/guard.sh"'),

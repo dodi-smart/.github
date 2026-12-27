@@ -41,6 +41,11 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# check and push then call its isolate_checkout before any other git.
+# shellcheck source=/dev/null  # hk lints the files in batches
+. "$HERE/clean-git.sh"
+# Only clean-git.sh is ever handed the token, so no child process inherits it.
+TOKEN="${APP_TOKEN:-}"; export -n TOKEN; unset APP_TOKEN
 out() { echo "$1" >> "$GITHUB_OUTPUT"; }
 # refuse KIND WHY [HITS]: every refusal also writes `record`, the durable,
 # metadata-only line a caller appends to its hand-off comment (see record).
@@ -77,6 +82,7 @@ record() {
 oneline() { tr '\n' ' ' | sed 's/ *$//'; }
 
 check() {
+  isolate_checkout
   git reset -q --hard HEAD   # uncommitted edits are not part of a round
   out ready=false
   if [ "$(git rev-list --count "$BASE_SHA..HEAD")" = 0 ]; then echo "no commits"; exit 0; fi
@@ -98,9 +104,10 @@ check() {
   [ -z "$others" ] || refuse author "a commit carries another author: $(printf '%s' "$others" | oneline)"
   if [ "${MERGE:-}" = true ]; then
     # Paths the resolution changed: HEAD differs from both parents.
-    changed=$(comm -12 <(git diff --name-only --no-renames HEAD^1 HEAD | sort) <(git diff --name-only --no-renames HEAD^2 HEAD | sort))
+    changed=$(comm -12 <(git diff --name-only --no-renames HEAD^1 HEAD | sort) <(git diff --name-only --no-renames HEAD^2 HEAD | sort) | "$HERE/raw-paths.sh")
   else
-    changed=$(git diff --name-only "$BASE_SHA" HEAD)
+    # --no-renames: a rename lists its old path too, or it would hide one.
+    changed=$(git diff --name-only --no-renames "$BASE_SHA" HEAD | "$HERE/raw-paths.sh")
   fi
   if [ -n "${REFUSE_PATHS:-}" ]; then
     hit=$(printf '%s\n' "$changed" | grep -E "$REFUSE_PATHS" || true)
@@ -108,7 +115,7 @@ check() {
   fi
   if [ "${HOLD_GATE_FILES:-}" = true ] && [ "${MERGE:-}" != true ]; then
     hold_gate_files
-    changed=$(git diff --name-only "$BASE_SHA" HEAD)
+    changed=$(git diff --name-only --no-renames "$BASE_SHA" HEAD | "$HERE/raw-paths.sh")
     if [ -z "$changed" ]; then echo "only gate files changed, and they are held"; exit 0; fi
   fi
   guard "$changed"
@@ -116,12 +123,12 @@ check() {
     # The lines another author's commits in the range added: a round may sit
     # beside them, never replace them.
     kept=$(git log --format='%H %ae' "$KEEP_RANGE" \
-             | while read -r c e; do [ "$e" = "$AUTHOR_EMAIL" ] || git show --format= --name-only "$c"; done | sort -u)
+             | while read -r c e; do [ "$e" = "$AUTHOR_EMAIL" ] || git show --format= --name-only --no-renames "$c"; done | "$HERE/raw-paths.sh" | sort -u)
     while read -r f; do
       [ -n "$f" ] || continue
       grep -qxF "$f" <<<"$kept" || continue
-      added=$(git diff "${KEEP_RANGE%%..*}" "${KEEP_RANGE##*..}" -- "$f" | sed -n 's/^+//p' | grep -v '^++' || true)
-      removed=$(git diff "$BASE_SHA" HEAD -- "$f" | sed -n 's/^-//p' | grep -v '^--' || true)
+      added=$(git diff --text "${KEEP_RANGE%%..*}" "${KEEP_RANGE##*..}" -- "$f" | sed -n 's/^+//p' | grep -v '^++' || true)
+      removed=$(git diff --text "$BASE_SHA" HEAD -- "$f" | sed -n 's/^-//p' | grep -v '^--' || true)
       if [ -n "$added" ] && [ -n "$removed" ] && grep -qxF -f <(printf '%s\n' "$added") <<<"$removed"; then
         refuse keep-range "a commit changed a line another author set, in $f"
       fi
@@ -155,7 +162,7 @@ guard_refusal() {
   esac
 }
 # hit_prose < HITS: each finding as guard.sh words it, `path: what`. A path
-# never holds a tab: git quotes one.
+# never holds a tab: raw-paths.sh leaves one escaped.
 hit_prose() { awk -F'\t' 'NF { print $2 ": " $3 }'; }
 guard() {
   local why hits rc=0
@@ -191,7 +198,7 @@ hold_gate_files() {
   # A rename touching a held path is held whole: putting back only its gate
   # side would push the other side's deletion (or addition) on its own.
   mapfile -t held < <({ printf '%s\n' "${held[@]}"
-    git -c core.quotePath=false diff -M --name-status "$BASE_SHA" HEAD \
+    git diff -M --name-status "$BASE_SHA" HEAD | "$HERE/raw-paths.sh" \
       | awk -F'\t' -v h="$(printf '%s\n' "${held[@]}")" 'BEGIN { n = split(h, a, "\n"); for (i = 1; i <= n; i++) k[a[i]] = 1 }
                          $1 ~ /^R/ && ($2 in k || $3 in k) { print $2; print $3 }'; } | sort -u)
   HELD_PATCH="${HELD_PATCH:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/push-round-held.patch}"
@@ -229,7 +236,7 @@ relock() {
     echo "relock in $d: $LOCK"
     # LOCK is the caller's one command, split into words on purpose.
     # shellcheck disable=SC1090,SC2086
-    ( [ -z "${ENV_FILE:-}" ] || . "$ENV_FILE"; cd "$d" && $LOCK ) || refuse lock "the lock command failed in $d: $LOCK"
+    ( unset GIT_CONFIG_GLOBAL; [ -z "${ENV_FILE:-}" ] || . "$ENV_FILE"; cd "$d" && $LOCK ) || refuse lock "the lock command failed in $d: $LOCK"
   done <<<"$1"
   local status other
   status=$(git status --porcelain)
@@ -268,17 +275,18 @@ push_merge() {
 }
 
 push() {
+  isolate_checkout
   out pushed=false
   if [ "${MERGE:-}" = true ]; then
     push_merge
   else
     push_squash
   fi
-  [ -n "${APP_TOKEN:-}" ] || refuse token "GH_APP_CLIENT_ID is not set, and a GITHUB_TOKEN push starts no checks"
-  url="https://x-access-token:${APP_TOKEN}@github.com/${REPO}.git"
-  remote=$(git ls-remote "$url" "refs/heads/$HEAD_REF" | cut -f1)
+  [ -n "$TOKEN" ] || refuse token "GH_APP_CLIENT_ID is not set, and a GITHUB_TOKEN push starts no checks"
+  url="https://x-access-token:${TOKEN}@github.com/${REPO}.git"
+  remote=$("$HERE/clean-git.sh" ls-remote "$url" "refs/heads/$HEAD_REF" | cut -f1)
   [ "$remote" = "$BASE_SHA" ] || refuse moved "the branch moved since checkout"
-  git push -q "$url" "HEAD:refs/heads/$HEAD_REF"
+  "$HERE/clean-git.sh" push -q "$url" "$(git rev-parse HEAD):refs/heads/$HEAD_REF"
   out pushed=true
   echo "::notice title=Round pushed::Round $(( ROUNDS + 1 )) to $HEAD_REF."
 }

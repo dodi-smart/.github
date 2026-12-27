@@ -134,7 +134,7 @@ REGENERATED='backmerge:regenerated'
 has() { grep -qxF "$1" <<<"$labels"; }
 
 # rules sets merge, rebase, needs_review, reason and kind from POLICY, LABELS, TITLE,
-# KILL, CHECK, REVIEW, FOREIGN (commit authors outside the allowed list), for
+# KILL, UNREAD (what run could not read, which holds), CHECK, REVIEW, FOREIGN (commit authors outside the allowed list), for
 # deps AGE (the stability-days state) and MERGEABLE (the PR's mergeable_state),
 # for every policy but factory BASE_REF, for deps, backmerge and standards-sync
 # DEFAULT_BRANCH, for
@@ -152,6 +152,8 @@ rules() {
   merge=false rebase=false needs_review=''
   kind=$(LABELS="$LABELS" TITLE="${TITLE:-}" "$HERE/../deps-intent/intent.sh" kind)
   if [ "${KILL:-}" = false ]; then reason="the kill switch is 'false'"; return; fi
+  # A read that failed is not a clean answer: a hold, an author or a label may be behind it.
+  if [ -n "${UNREAD:-}" ]; then reason="could not read $UNREAD, so nothing merges on this event"; return; fi
   case "$POLICY" in
     deps)
       # A dependency update opened against the production branch, a security
@@ -327,7 +329,7 @@ esac
 
 : "${REPO:?}" "${PR:?}" "${SHA:?}" "${POLICY:?}" "${REQUIRED_CHECK:?}"
 labels=$(jq -r '.[]' <<<"$LABELS")
-CHECK='' FOREIGN='' TIER='' ISSUE_TYPE='' ISSUE_NO_TOUCH='' MERGEABLE="${MERGEABLE:-}"
+CHECK='' UNREAD='' FOREIGN='' TIER='' ISSUE_TYPE='' ISSUE_NO_TOUCH='' MERGEABLE="${MERGEABLE:-}"
 HEAD_REF="${HEAD_REF:-}" BASE_REF="${BASE_REF:-}" DEFAULT_BRANCH="${DEFAULT_BRANCH:-}"
 PARENTS='' P1_REL='' P2_REL='' LANE='' LANE_REASON='' STATUSES='[]'
 AUTHOR="${AUTHOR:-}" APP_BOT="${APP_BOT:-}"
@@ -369,7 +371,9 @@ read_inputs() {
   if [ "$POLICY" = factory ] && has agent:iterate; then
     ISSUE=$(gh api "/repos/$REPO/pulls/$PR" --jq '.body // ""' 2>/dev/null | "$HERE/../factory/factory.sh" closes || true)
     if [ -n "$ISSUE" ]; then
-      if gh api "/repos/$REPO/issues/$ISSUE/labels?per_page=100" --jq '[.[].name]' 2>/dev/null | grep -q '"agent:no-touch"'; then
+      if ! issue_labels=$(gh api "/repos/$REPO/issues/$ISSUE/labels?per_page=100" --jq '[.[].name]' 2>/dev/null); then
+        UNREAD="the labels of issue #$ISSUE"; return 0   # it holds, whatever the rest says
+      elif grep -q '"agent:no-touch"' <<<"$issue_labels"; then
         ISSUE_NO_TOUCH=true
       fi
       fields=$(REPO="$REPO" ISSUE="$ISSUE" GITHUB_OUTPUT=/dev/null "$HERE/../factory/factory.sh" fields)
@@ -393,14 +397,19 @@ read_inputs() {
     CHECK=$(gh api "/repos/$REPO/commits/$SHA/check-runs?check_name=$(jq -rn --arg n "$REQUIRED_CHECK" '$n|@uri')" \
               --jq '.check_runs | sort_by(.id) | last | (.conclusion // .status // empty)' 2>/dev/null || true)
     # A commit whose author GitHub cannot map has no login and counts as foreign.
-    ! reads_authors || FOREIGN=$(gh api "/repos/$REPO/pulls/$PR/commits?per_page=100" --paginate --jq '.[] | (.author.login // "unknown")' \
-                | sort -u | grep -vxF -f <(tr ',' '\n' <<<"$ALLOWED_AUTHORS") | tr '\n' ' ' || true)
-    FOREIGN="${FOREIGN% }"
-    # Every status on the head with who posted it; decide's pick keeps what
-    # counts. A failed read counts as none.
-    STATUSES=$("$HERE/statuses.sh" read "$REPO" "$SHA")
+    if reads_authors; then
+      # A pull request always has a commit, so an empty list is a failed read too.
+      authors=$(gh api "/repos/$REPO/pulls/$PR/commits?per_page=100" --paginate --jq '.[] | (.author.login // "unknown")' 2>/dev/null) || authors=''
+      if [ -z "$authors" ]; then UNREAD="the commit authors"; return 0; fi
+      FOREIGN=$(sort -u <<<"$authors" | grep -vxF -f <(tr ',' '\n' <<<"$ALLOWED_AUTHORS") | tr '\n' ' ' || true)
+      FOREIGN="${FOREIGN% }"
+    fi
+    # Every status on the head with who posted it; decide's pick keeps what counts.
+    STATUSES=$("$HERE/statuses.sh" read "$REPO" "$SHA") || UNREAD="the commit statuses"
   fi
 }
+# As the workflows' own `if:` compares it, whatever the case.
+KILL=$(tr '[:upper:]' '[:lower:]' <<<"${KILL:-}" | tr -d '[:space:]')
 [ "${KILL:-}" = false ] || read_inputs
 decide
 {

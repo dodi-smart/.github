@@ -30,7 +30,12 @@ preset="@dodi-smart/commitlint-config"
 
 mkdir -p "$PREFIX"
 cfg="$PREFIX/$(basename "$config")"
-if ! gh api -H "Accept: application/vnd.github.raw" "/repos/$REPO/contents/$config?ref=$REF" > "$cfg" 2>/dev/null; then
+if ! gh api -H "Accept: application/vnd.github.raw" "/repos/$REPO/contents/$config?ref=$REF" > "$cfg" 2> "$PREFIX/config.err"; then
+  # Only a missing file means the preset: other rules may be behind any other error.
+  if ! grep -q 'HTTP 404' "$PREFIX/config.err"; then
+    echo "::error title=Commitlint config::could not read $config at ${REF:0:7}: $(head -c 300 "$PREFIX/config.err" | tr '\n' ' ')"
+    exit 1
+  fi
   echo "::notice::$config not found at ${REF:0:7}, linting against the org preset ($preset)"
   cfg="$PREFIX/.commitlintrc.json"
   printf '{"extends":["%s"]}\n' "$preset" > "$cfg"
@@ -52,6 +57,14 @@ if jq -e . "$cfg" >/dev/null 2>&1; then
   done < <(jq -r '(.extends? // []) | if type == "string" then [.] else . end | .[] | tostring' "$cfg")
 fi
 
+# Read before the loop, where a failed call would look like no commits, and
+# before the install, which it may make pointless.
+if ! commits=$(gh api "/repos/$REPO/pulls/$NUMBER/commits?per_page=100" --paginate \
+                 --jq '.[] | [.sha, (.commit.message | @base64)] | @tsv') || [ -z "$commits" ]; then
+  echo "::error title=Commitlint::could not read the commits of #$NUMBER, so none was linted"
+  exit 1
+fi
+
 if [ "${SKIP_INSTALL:-false}" != true ]; then
   # The preset is a `file:` dependency, so node_modules holds a symlink to a copy
   # beside package.json.
@@ -71,6 +84,5 @@ while IFS=$'\t' read -r sha msg64; do
     echo "::error title=Commit message::${sha:0:7} ${msg%%$'\n'*}"
     printf '%s\n' "$out"
   fi
-done < <(gh api "/repos/$REPO/pulls/$NUMBER/commits?per_page=100" --paginate \
-           --jq '.[] | [.sha, (.commit.message | @base64)] | @tsv')
+done <<<"$commits"
 exit "$failed"

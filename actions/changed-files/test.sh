@@ -124,11 +124,22 @@ run "the cap counts as matched"        true  "$WORK/at-cap"     NUMBER=1 PATTERN
 out="$WORK/out"; : > "$out"
 env PATH="$WORK/bin:$PATH" FAKE_GH_FILE="$WORK/renamed-out" GITHUB_OUTPUT="$out" REPO=o/r NUMBER=1 PATTERNS="$P" \
   "$SCRIPT" > /dev/null 2>&1
-want=$'files<<CHANGED_FILES_EOF\nsrc/a.ts\nsupabase/migrations/1.sql\nCHANGED_FILES_EOF'
+end="$(sed -n 's/^files<<//p' "$out")"
+want="files<<$end"$'\nsrc/a.ts\nsupabase/migrations/1.sql\n'"$end"
 if grep -qxF 'matched=true' "$out" && [ "$(sed -n '/^files</,$p' "$out")" = "$want" ]; then
   ok "files output lists both names of a rename"
 else
   bad "files output lists both names of a rename" "$(cat "$out")"
+fi
+# A file can be named like an end marker, or like an output.
+printf 'CHANGED_FILES_EOF\t\nall-matched=true\t\nz<<CHANGED_FILES_EOF\t\n' > "$WORK/forged"
+f2="$WORK/out2"; : > "$f2"
+env PATH="$WORK/bin:$PATH" LC_ALL=C FAKE_GH_FILE="$WORK/forged" GITHUB_OUTPUT="$f2" REPO=o/r NUMBER=1 PATTERNS="$P" "$SCRIPT" > /dev/null 2>&1
+end2="$(sed -n 's/^files<<//p' "$f2" | sed -n 1p)"
+if [ "$end2" != "$end" ] && [ "${#end2}" -ge 40 ] && [ "$(grep -cxF "$end2" "$f2")" = 1 ] && [ "$(tail -n 1 "$f2")" = "$end2" ]; then
+  ok "a file name cannot end the list early"
+else
+  bad "a file name cannot end the list early" "$(cat "$f2")"
 fi
 fpath="$(sed -n 's/^files-path=//p' "$out")"
 if [ -f "$fpath" ] && [ "$(cat "$fpath")" = $'src/a.ts\nsupabase/migrations/1.sql' ]; then

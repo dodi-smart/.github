@@ -17,7 +17,7 @@
 #       sync). Those merge through their own lane rules, with their own review.
 #   L3  Risk High or Critical, Effort High, a sensitive path, a `sec:` label, a
 #       migration path, or more than LARGE changed lines.
-#   L0  the issue's type is Chore.
+#   L0  the issue's type is Chore, and the file list was read in full.
 #   L1  Risk Low, Effort Low, under SMALL changed lines, the whole file list read.
 #   L2  everything else, any unset field included.
 # Then the description may raise it: the level is the higher of the computed
@@ -136,7 +136,8 @@ decide() {
     fi
   elif [ ${#l3[@]} -gt 0 ]; then
     computed=L3; reasons=("${l3[@]}")
-  elif [ "${TYPE:-}" = Chore ]; then
+  # A list not read in full may hide the sensitive path that makes this an L3.
+  elif [ "${TYPE:-}" = Chore ] && [ "$complete" = true ]; then
     computed=L0; reasons=("Chore type")
   else
     [ "${RISK:-}" = Low ] || why2+=("Risk ${RISK:-unset}")

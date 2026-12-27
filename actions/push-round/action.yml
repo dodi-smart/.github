@@ -2,7 +2,8 @@
 # refuse it with a reason. The rules are in round.sh; the test-weakening guard
 # every round passes through, with no input to turn it off, is guard.sh. The App token is minted
 # between the check (which runs lock tooling) and the push, so nothing the lock
-# command starts can read it.
+# command starts can read it, and the push runs from a throwaway git dir
+# (clean-git.sh), so it does not depend on the checkout's git config either.
 name: Push round
 description: Check an agent's commits, regenerate lockfiles, and push them as one trailered commit (or one merge of the base), or refuse with a reason.
 

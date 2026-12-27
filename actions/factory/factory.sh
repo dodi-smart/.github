@@ -43,6 +43,9 @@ REVIEW_CONTEXT='review / verdict'
 JUDGE_CONTEXT='judge / verdict'
 # Which status counts is merge-gate's rule, shared: see statuses.sh.
 STATUSES_SH="$HERE/../merge-gate/statuses.sh"
+# As in push-round: what git reads and runs does not depend on the checkout.
+# shellcheck source=/dev/null  # hk lints the files in batches
+. "$HERE/../push-round/clean-git.sh"
 
 out() { printf '%s=%s\n' "$1" "$2" >> "${GITHUB_OUTPUT:-/dev/null}"; printf '%s=%s\n' "$1" "$2"; }
 
@@ -133,7 +136,10 @@ lint_only() {
 # already exists.
 # ---------------------------------------------------------------------------
 push_round() {
-  local new others subject first url
+  local new others subject first url remote token="${APP_TOKEN:-}"
+  # Only clean-git.sh is handed the token.
+  unset APP_TOKEN
+  isolate_checkout
   git reset -q --hard HEAD   # uncommitted edits are not part of a round
   echo "pushed=false" >> "${GITHUB_OUTPUT:-/dev/null}"
   new=$(git rev-list --count "$BASE_SHA..HEAD")
@@ -176,10 +182,12 @@ $kept"
     git commit -q --author="$FACTORY_NAME <$FACTORY_EMAIL>" -m "$subject" -m "$trailers"
   out sha "$(git rev-parse HEAD)"
 
-  [ -z "${APP_TOKEN:-}" ] && refuse token "GH_APP_CLIENT_ID is not set, and a GITHUB_TOKEN push starts no checks"
-  url="https://x-access-token:${APP_TOKEN}@github.com/${REPO}.git"
-  [ -n "$(git ls-remote "$url" "refs/heads/$HEAD_REF" | cut -f1)" ] && refuse exists "branch $HEAD_REF already exists"
-  git push -q "$url" "HEAD:refs/heads/$HEAD_REF"
+  [ -z "$token" ] && refuse token "GH_APP_CLIENT_ID is not set, and a GITHUB_TOKEN push starts no checks"
+  url="https://x-access-token:${token}@github.com/${REPO}.git"
+  # Read first: inside the test, a failed look-up would read as "no such branch".
+  remote=$("$HERE/../push-round/clean-git.sh" ls-remote "$url" "refs/heads/$HEAD_REF")
+  [ -z "$remote" ] || refuse exists "branch $HEAD_REF already exists"
+  "$HERE/../push-round/clean-git.sh" push -q "$url" "$(git rev-parse HEAD):refs/heads/$HEAD_REF"
   out pushed true
 }
 
@@ -192,9 +200,13 @@ $kept"
 # ---------------------------------------------------------------------------
 ere_quote() { sed 's/[][\.^$*+?(){}|]/\\&/g'; }
 holdout_paths() {
-  local issue="${ISSUE:-}" list="$HOLDOUT" body='' c
-  if [ -n "$issue" ] && body=$(git show "$BASE_SHA:$HOLDOUT_DIR/$issue" 2>/dev/null); then
+  local issue="${ISSUE:-}" list="$HOLDOUT" body='' c own=''
+  # Whether there is a list comes from the tree, so a list that cannot be read
+  # fails the step and is never taken for none.
+  own=$(git ls-tree --name-only "$BASE_SHA" -- "$HOLDOUT_DIR/${issue:-none}") || return 1
+  if [ -n "$own" ]; then
     list="$HOLDOUT_DIR/$issue"
+    body=$(git show "$BASE_SHA:$list") || return 1
   elif [ -n "$issue" ]; then
     # Round 0 is one commit with both trailers; the anchors keep 1 from matching 12.
     c=$(git log -1 --format=%H --all-match --grep='^Factory-Round: 0$' --grep="^Factory-Issue: $issue\$" "$BASE_SHA" 2>/dev/null || true)
@@ -294,18 +306,20 @@ readonly SUITES_GQL='query($ids:[ID!]!){ nodes(ids:$ids){ ... on CheckSuite{ dat
   checkRuns(first:'"$BATCH_JOBS"', filterBy:{checkType:LATEST}){ pageInfo{ hasNextPage }
     nodes{ annotations(first:'"$BATCH_NOTES"'){ pageInfo{ hasNextPage } nodes{ title message } } } } } } }'
 notices() {
-  local keep="${2:-true}" wf ids id newest suites query resp whole s
+  local keep="${2:-true}" wf ids id newest suites from to query resp whole s
   wf=$(grep -l 'actions/run-agent' "$HERE"/../../.github/workflows/*.yml 2>/dev/null \
          | sed 's|.*/||; s|\.yml$||' | paste -sd '|' -)
   [ -n "$wf" ] || return 1
   ids=$(gh api --paginate "/repos/$REPO/actions/workflows?per_page=100" --jq '.workflows[].id') || return 1
+  # Days since the epoch, one past today so a run made during the read counts.
+  from=$(jq -nr --arg d "$1" '$d + "T00:00:00Z" | fromdate / 86400') || return 1
+  to=$(( $(date +%s) / 86400 + 1 ))
   # The check suite of each run to open, by node id.
   suites=$(for id in $ids; do
     newest=$(gh api "/repos/$REPO/actions/workflows/$id/runs?per_page=5") || exit 1
     jq -e --arg wf "$wf" 'any(.workflow_runs[].referenced_workflows[]?;
       .path | test("/\\.github/workflows/(" + $wf + ")\\.yml(@|$)"))' <<<"$newest" >/dev/null || continue
-    gh api --paginate "/repos/$REPO/actions/workflows/$id/runs?created=%3E%3D$1&status=completed&exclude_pull_requests=true&per_page=100" \
-      --jq ".workflow_runs[] | select(.conclusion != \"skipped\" and ($keep)) | .check_suite_node_id // error(\"no check suite\")" || exit 1
+    suites_between "$id" "$from" "$to" "$keep" || exit 1
   done) || return 1
   jq -Rnc --argjson n "$BATCH_SUITES" --arg q "$SUITES_GQL" '[inputs | select(. != "")]
     | range(0; length; $n) as $i | {query: $q, variables: {ids: .[$i:$i + $n]}}' <<<"$suites" | while read -r query; do
@@ -320,6 +334,28 @@ notices() {
     whole=$(jq 'numbers' <<<"$resp")
     for s in $whole; do suite_annotations "$s" || return 1; done
   done | jq -r 'select(.title == "Agent run") | .message' | jq -Rc -f "$HERE/../run-agent/notice.jq"
+}
+# suites_between WORKFLOW FROM TO KEEP: the check suites of its completed runs
+# created on the days FROM to TO. GitHub returns at most 1,000 runs for one
+# filtered list and cuts the rest off without saying so, so a range that holds
+# more is read in halves, and one day that does fails the read.
+suites_between() {
+  local page=1 created resp total mid
+  created=$(jq -nr --argjson a "$2" --argjson b "$3" '[$a, $b] | map(. * 86400 | strftime("%Y-%m-%d")) | join("..")') || return 1
+  while :; do
+    resp=$(gh api "/repos/$REPO/actions/workflows/$1/runs?created=$created&status=completed&exclude_pull_requests=true&per_page=100&page=$page") || return 1
+    total=$(jq '.total_count' <<<"$resp") || return 1
+    is_num "$total" || return 1
+    if [ "$total" -gt 1000 ]; then
+      [ "$2" -lt "$3" ] || return 1
+      mid=$(( ($2 + $3) / 2 ))
+      suites_between "$1" "$2" "$mid" "$4" && suites_between "$1" "$(( mid + 1 ))" "$3" "$4"
+      return
+    fi
+    jq -r ".workflow_runs[] | select(.conclusion != \"skipped\" and ($4)) | .check_suite_node_id // error(\"no check suite\")" <<<"$resp" || return 1
+    [ $(( page * 100 )) -lt "$total" ] || return 0
+    page=$(( page + 1 ))
+  done
 }
 # suite_annotations SUITE: every annotation of one check suite, over REST: a call
 # for its jobs and one for each annotated job.
@@ -403,9 +439,11 @@ decide() {
   out issue "${issue:-}"
   F_STATE=''; F_MODE=''; F_RISK=''; F_EFFORT=''; F_PRIORITY=''; F_SEVERITY=''; F_TYPE=''; F_CREATED=''; F_TITLE=''
   if [ -n "$issue" ]; then
-    if gh api "/repos/$REPO/issues/$issue/labels?per_page=100" --jq '[.[].name]' 2>/dev/null | grep -q '"agent:no-touch"'; then
-      finish stop "agent:no-touch on issue #$issue"
-    fi
+    # A kill switch that cannot be read holds, as an unreadable spend does.
+    local issue_labels
+    issue_labels=$(gh api "/repos/$REPO/issues/$issue/labels?per_page=100" --jq '[.[].name]' 2>/dev/null) \
+      || finish stop "could not read the labels of issue #$issue"
+    ! grep -q '"agent:no-touch"' <<<"$issue_labels" || finish stop "agent:no-touch on issue #$issue"
     ISSUE="$issue" read_fields
   fi
   tier=$(tier_of "$F_MODE" "$F_RISK" "$F_EFFORT")
@@ -415,9 +453,11 @@ decide() {
 
   # Every round number on the branch, in commit order: rounds after 0 are fix
   # rounds, and the last one says whether the head is a fix round.
+  # Unread is not zero: the round cap would start over.
   local nums last
-  nums=$(gh api --paginate "/repos/$REPO/pulls/$pr/commits?per_page=100" --jq '.[].commit.message' 2>/dev/null \
-           | sed -n 's/^Factory-Round: \([0-9][0-9]*\)$/\1/p' || true)
+  nums=$(gh api --paginate "/repos/$REPO/pulls/$pr/commits?per_page=100" --jq '.[].commit.message' 2>/dev/null) \
+    || finish stop "could not read the commits of #$pr"
+  nums=$(sed -n 's/^Factory-Round: \([0-9][0-9]*\)$/\1/p' <<<"$nums")
   rounds=$(printf '%s\n' "$nums" | awk '$1 > 0' | grep -c . || true)
   last=$(printf '%s\n' "$nums" | tail -n 1)
   out rounds "$rounds"
@@ -470,11 +510,12 @@ decide() {
   # ("<job> / PR Checks"), so match the end. The newest run on the head wins.
   checks=$(gh api "/repos/$REPO/commits/$head/check-runs?per_page=100" \
              --jq '[.check_runs[] | select(.name | test("(^|/ )PR Checks$"))] | sort_by(.started_at) | last // empty
-                   | "\(.status) \(.conclusion // "none") \(.details_url // "")"' 2>/dev/null || true)
+                   | "\(.status) \(.conclusion // "none") \(.details_url // "")"' 2>/dev/null) \
+    || finish stop "could not read PR Checks on $head"
   run_id=$(printf '%s' "$checks" | grep -oE '/actions/runs/[0-9]+' | grep -oE '[0-9]+' || true)
   out run-id "${run_id:-}"
   local statuses judge
-  statuses=$("$STATUSES_SH" read "$REPO" "$head" 2>/dev/null) || statuses='[]'
+  statuses=$("$STATUSES_SH" read "$REPO" "$head" 2>/dev/null) || finish stop "could not read the statuses of $head"
   verdict=$("$STATUSES_SH" app "$REVIEW_CONTEXT" "${APP_BOT:-}" <<<"$statuses" 2>/dev/null || true)
 
   # A draft on the ready or merge tier is marked ready unless PR Checks is
@@ -510,7 +551,7 @@ decide() {
       case "$judge" in
         success) finish land "checks green, review and judge approved $head" ;;
         failure)
-          [ "$rounds" -ge "${MAX_ROUNDS:-3}" ] && finish give-up "the judge asked for changes after $rounds fix rounds"
+          capped "the judge asked for changes"
           finish fix-review "the judge asked for changes on $head" ;;
         error) finish handoff "the judge did not answer on $head; a person decides" ;;
         pending) finish stop "the judge is reading $head" ;;
@@ -977,7 +1018,9 @@ link() {
     else
       failed="${failed:+$failed }$brepo#$num"
     fi
-  done < <(jq -r '.[] | @sh "brepo=\(.repo) num=\(.number // "") title=\(.title // "") plan=\(.plan // "")"' <<<"$entries")
+  # One line each: a line break inside a value would cut the assignment in two.
+  done < <(jq -r 'def one: tostring | gsub("\\s+"; " ");
+    .[] | @sh "brepo=\(.repo) num=\(.number // "") title=\(.title // "" | one) plan=\(.plan // "" | one)"' <<<"$entries")
   [ -z "$failed" ] || echo "::warning title=link::could not link $failed to #$ISSUE"
   # Once per plan: a marker naming the plan's comment keeps a re-run quiet.
   local mark="<!-- missing-blockers $url -->"
@@ -1002,6 +1045,7 @@ case "$cmd" in
     out tier "$(tier_of "$F_MODE" "$F_RISK" "$F_EFFORT")" ;;
   push)    push_round ;;
   holdout)
+    isolate_checkout
     hp=$(holdout_paths)
     out refuse-paths "$hp"
     # A merge round may not hand-resolve a lockfile either; the list is the one

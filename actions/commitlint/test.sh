@@ -16,7 +16,9 @@ mkdir -p "$TMP/bin" "$TMP/repo"
 cat > "$TMP/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 for a in "$@"; do case "$a" in
-  */contents/*) f=${a#*/contents/}; cat "$TMP/repo/${f%%\?*}" 2>/dev/null; exit;; esac; done
+  */contents/*) f=${a#*/contents/}; [ -z "${CONFIG_ERR:-}" ] || { echo "gh: $CONFIG_ERR" >&2; exit 1; }
+    cat "$TMP/repo/${f%%\?*}" 2>/dev/null || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }; exit;; esac; done
+[ -z "${COMMITS_ERR:-}" ] || { echo "gh: $COMMITS_ERR" >&2; exit 1; }
 while IFS= read -r line; do
   sha=${line%%|*}; msg=${line#*|}
   printf '%s\t%s\n' "$sha" "$(printf '%b' "$msg" | base64 | tr -d '\n')"
@@ -52,6 +54,14 @@ check "one bad message fails" 1 "$(run 'aaaaaaa1|feat: ok' 'bbbbbbb2|wip stuff')
 check "the bad one is named"  1 "$(grep -c '::error title=Commit message::bbbbbbb wip stuff' "$TMP/out")"
 check "missing config says it uses the org preset" 1 "$(grep -c 'linting against the org preset' "$TMP/out")"
 check "missing config lints against the preset" '{"extends":["@dodi-smart/commitlint-config"]}' "$(cat "$TMP/p/.commitlintrc.json")"
+
+# A read that fails is no pass: neither no commits, nor another rule set.
+export COMMITS_ERR CONFIG_ERR
+check "unread commits fail the run" 1 "$(COMMITS_ERR='Bad Gateway (HTTP 502)' run 'aaaaaaa1|feat: ok')"
+check "and it says none was linted" 1 "$(grep -c 'could not read the commits of #1, so none was linted' "$TMP/out")"
+check "and nothing was installed first" "1/" "$(COMMITS_ERR='HTTP 502' SKIP=false run 'aaaaaaa1|feat: ok')/$(cat "$TMP/npm.log")"
+check "an unread config fails the run" 1 "$(CONFIG_ERR='Bad Gateway (HTTP 502)' run 'aaaaaaa1|feat: ok')"
+check "and it does not fall back to the preset" 1 "$(grep -c 'could not read .commitlintrc.json' "$TMP/out")"
 
 # An allowed `extends` is fetched beside the tools and accepted, as a list or a string.
 printf '{"extends":["@dodi-smart/commitlint-config"],"rules":{"scope-empty":[2,"never"]}}\n' > "$TMP/repo/.commitlintrc.json"

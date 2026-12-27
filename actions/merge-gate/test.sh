@@ -374,7 +374,8 @@ decide "status: a pending from anyone holds"                       false "STATUS
 # `run` reads the check, the authors and the review only when a verdict label
 # makes them matter. `gh` is a stub that records its calls.
 mkdir -p "$WORK/bin"
-printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >> "$STUB_CALLS"' 'case "$*" in' \
+printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >> "$STUB_CALLS"' '[ -z "${STUB_FAIL:-}" ] || [[ "$*" != *"$STUB_FAIL"* ]] || exit 1' 'case "$*" in' \
+  '  *"/pulls/7 --jq"*) echo "Closes #1" ;;' \
   '  *check-runs*) echo "$STUB_CHECK" ;;' \
   '  *custom_properties*) echo "$STUB_HOTFIX" ;;' \
   '  *commit.message*) echo "$STUB_MESSAGES" ;;' \
@@ -413,6 +414,17 @@ check "run: verified reads the check and the statuses once"     bash -c 'grep -q
 check "run: and merges"                                          grep -qx 'merge=true' "$WORK/out"
 run '["deps:verified","deps:patch"]' 'renovate[bot]' success '' pending
 check "run: a pending stability-days status holds the merge"     grep -qx 'merge=false' "$WORK/out"
+# A read that fails holds: a hold, an author or a kill switch may be behind it.
+run '["deps:verified","deps:patch"]' 'renovate[bot]' success '' pending STUB_FAIL=/statuses
+check "run: unread statuses hold the merge"                      bash -c 'grep -qx merge=false "$1" && grep -q "^reason=could not read the commit statuses" "$1"' _ "$WORK/out"
+run '["deps:verified","deps:patch"]' 'someone' success '' '' 'STUB_FAIL=/commits?'
+check "run: unread commit authors hold it"                       bash -c 'grep -qx merge=false "$1" && grep -q "^reason=could not read the commit authors" "$1"' _ "$WORK/out"
+run '["deps:verified","deps:patch"]' '' success '' ''
+check "run: and so does an empty list of them"                   grep -qx merge=false "$WORK/out"
+run '["agent:iterate"]' 'app[bot]' success success '' POLICY=factory STUB_FAIL=/issues/1/labels
+check "run: an issue whose labels cannot be read holds"          bash -c 'grep -qx merge=false "$1" && grep -q "^reason=could not read the labels of issue #1" "$1"' _ "$WORK/out"
+run '["deps:verified","deps:patch"]' 'renovate[bot]' success '' '' KILL=False
+check "run: the kill switch works whatever its case"             grep -qx "reason=the kill switch is 'false'" "$WORK/out"
 run '["deps:verified","deps:patch"]' 'renovate[bot]' success '' success MERGEABLE=dirty
 check "run: a conflicted PR asks for a rebase"                   grep -qx 'rebase=true' "$WORK/out"
 run '["deps:fixed","deps:patch"]' 'renovate[bot]' success success success
@@ -550,7 +562,8 @@ chmod +x "$WORK/rbin/gh"
 check "statuses: read lists context, state, creator login and id" \
   test "$(PATH="$WORK/rbin:$PATH" RAW='[{"context":"c","state":"success","creator":{"login":"app[bot]"},"id":3,"url":"u"}]' "$S" read o/r abc)" \
        = '[{"context":"c","state":"success","creator":"app[bot]","id":3}]'
-check "statuses: a failed read is no statuses" test "$(PATH="$WORK/rbin:$PATH" RAW='' "$S" read o/r abc)" = '[]'
+got=$(PATH="$WORK/rbin:$PATH" RAW='' "$S" read o/r abc); rc=$?
+check "statuses: a failed read is no statuses, and says so"      test "$rc:$got" = '1:[]'
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

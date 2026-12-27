@@ -11,7 +11,8 @@
 # workspace, which is not this job's: the report was written on another machine.
 #
 # CHANGED_FILES_PATH is changed-files' `files-path`; CHANGED_FILES, the list itself,
-# serves a caller with no path. Reads its inputs from the environment and writes overall/changed/failed to
+# serves a caller with no path. COMPLETE=false (the list was not read in full) fails
+# a changed-file floor, which cannot be judged on part of a list. Reads its inputs from the environment and writes overall/changed/failed to
 # $GITHUB_OUTPUT. It never exits non-zero for a breached floor, so the comment
 # can be posted first; the action fails the job from `failed` afterwards.
 # action.yml is a thin wrapper; test.sh runs this script directly.
@@ -33,7 +34,7 @@ fi
 # large pull request's list is too long to pass. Without a path, stdin carries it.
 printf '%s\n' "${CHANGED_FILES:-}" |
 LCOV_FILE="$LCOV_FILE" ROOT="${ROOT:-}" CHANGED="${CHANGED_FILES_PATH:-/dev/stdin}" \
-MIN_OVERALL="${MIN_OVERALL:-0}" MIN_CHANGED="${MIN_CHANGED:-0}" OUT="$OUT" \
+MIN_OVERALL="${MIN_OVERALL:-0}" MIN_CHANGED="${MIN_CHANGED:-0}" OUT="$OUT" COMPLETE="${COMPLETE:-true}" \
 awk '
 function norm(p) {
   sub(/\r$/, "", p)
@@ -103,7 +104,9 @@ BEGIN {
     failed = "the report has no instrumented lines, so overall coverage cannot meet the " min_o "% minimum"
   else if (min_o > 0 && oh * 100 < min_o * ol)
     failed = sprintf("overall coverage %s is below the %s%% minimum", fmt_low(oh, ol), min_o)
-  if (min_c > 0 && cl > 0 && ch * 100 < min_c * cl)
+  if (min_c > 0 && ENVIRON["COMPLETE"] == "false")
+    failed = failed (failed != "" ? "; " : "") "the changed files could not be listed in full, so the " min_c "% changed-file minimum cannot be checked"
+  else if (min_c > 0 && cl > 0 && ch * 100 < min_c * cl)
     failed = failed (failed != "" ? "; " : "") sprintf("changed-file coverage %s is below the %s%% minimum", fmt_low(ch, cl), min_c)
   if (failed != "") printf "\n**Below the minimum:** %s.\n", failed > dest
   close(dest)

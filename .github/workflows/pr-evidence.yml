@@ -653,7 +653,10 @@ jobs:
         with:
           python-version: '3.x'
 
+      # Shorter than the job's own limit, which counts as a cancel and would skip
+      # the steps that record the guide as failed.
       - id: agent
+        timeout-minutes: 25
         uses: dodi-smart/.github/actions/run-agent@v1
         env:
           PROMPT: |

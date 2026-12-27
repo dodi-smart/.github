@@ -1,0 +1,29 @@
+# The independent judge for this repository's own pull requests: a thin caller of
+# judge.yml, as the README's "Judge verdict" describes. Add `agent:judge` to a
+# pull request to ask for a verdict on its head.
+name: Judge this repository
+
+on:
+  pull_request:
+    types: [labeled, synchronize]
+  pull_request_review:
+    types: [submitted]
+  schedule:
+    - cron: '17 * * * *'
+
+# A group for each run: judge.yml queues them per pull request itself, and here a
+# run it skips would cancel or replace one that has a verdict to post.
+concurrency:
+  group: judge-caller-${{ github.run_id }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  judge:
+    permissions:
+      contents: read
+    uses: dodi-smart/.github/.github/workflows/judge.yml@v1
+    secrets:
+      GH_APP_CLIENT_ID:   ${{ secrets.GH_APP_CLIENT_ID }}
+      GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}

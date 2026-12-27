@@ -77,7 +77,9 @@ out="${GITHUB_OUTPUT:-/dev/stdout}"
 # 128 KiB, and a few thousand paths in an `env:` stop the next step's shell from
 # starting at all ("Argument list too long"), so a step reads the file instead.
 finish() { # matched, files, all-matched (false unless given), complete (false unless given)
-  local path
+  local path end
+  # A file name may be any line, so the end marker is one nobody can write in.
+  end="CHANGED_FILES_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
   path=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/changed-files.XXXXXX")
   [ -z "$2" ] || printf '%s\n' "$2" > "$path"
   {
@@ -85,9 +87,9 @@ finish() { # matched, files, all-matched (false unless given), complete (false u
     echo "all-matched=${3:-false}"
     echo "complete=${4:-false}"
     echo "files-path=$path"
-    echo "files<<CHANGED_FILES_EOF"
+    echo "files<<$end"
     cat "$path"
-    echo "CHANGED_FILES_EOF"
+    echo "$end"
   } >> "$out"
   echo "matched=$1 all-matched=${3:-false} complete=${4:-false}"
   exit 0

@@ -339,6 +339,11 @@ band_case 8.9 high 1
 band_case 8.9 critical 0
 band_case 9.0 critical 1
 
+# An empty version must not shift the severity out of its column.
+fresh; put $LOCK head-v; fx head-v 1 "$(pkg lodash "" npm GHSA-v "" 9.8)"
+run LOCKFILES=$LOCK FAIL_ON=high
+expect_rc "a finding with no version still blocks" 1
+
 # A score of 0 is no severity at all, and never blocks.
 band_case 0 low 0
 

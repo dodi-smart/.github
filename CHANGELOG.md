@@ -1,3 +1,9 @@
+## [1.69.7](https://github.com/dodi-smart/.github/compare/v1.69.6...v1.69.7) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* **issue-implement:** publish the agent's work from a job of its own ([9846df8](https://github.com/dodi-smart/.github/commit/9846df8007ee8d6f94a922d34807587b63d276ce)), references [#293](https://github.com/dodi-smart/.github/issues/293)
+
 ## [1.69.6](https://github.com/dodi-smart/.github/compare/v1.69.5...v1.69.6) (2026-12-27)
 
 ### 🐛 Bug Fixes

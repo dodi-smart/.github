@@ -1,3 +1,9 @@
+## [1.69.3](https://github.com/dodi-smart/.github/compare/v1.69.2...v1.69.3) (2026-12-27)
+
+### ⬆️ Dependencies
+
+* **deps:** update semantic-release monorepo ([#300](https://github.com/dodi-smart/.github/issues/300)) ([9fc8e32](https://github.com/dodi-smart/.github/commit/9fc8e32b53ae9846185ce4c095d4fcae64a7a885))
+
 ## [1.69.2](https://github.com/dodi-smart/.github/compare/v1.69.1...v1.69.2) (2026-12-27)
 
 ### 🐛 Bug Fixes

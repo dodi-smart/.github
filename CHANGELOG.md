@@ -1,3 +1,9 @@
+## [1.69.5](https://github.com/dodi-smart/.github/compare/v1.69.4...v1.69.5) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* **setup-stack:** send one Authorization header when repairing a sparse workspace ([#311](https://github.com/dodi-smart/.github/issues/311)) ([58a949a](https://github.com/dodi-smart/.github/commit/58a949a9a0a404afd11b701303f1b6dcfe28a036))
+
 ## [1.69.4](https://github.com/dodi-smart/.github/compare/v1.69.3...v1.69.4) (2026-12-27)
 
 ### 🐛 Bug Fixes

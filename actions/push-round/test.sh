@@ -57,16 +57,30 @@ records() { printf '%s' "$1" > "$WORK/records.json"; }
 phase() {
   local kr="origin/main..$BASE" rp="$VERSIONS" lk='npm install --package-lock-only --ignore-scripts'
   [ -z "${MERGE:-}" ] || { kr=''; rp=''; lk=''; }
-  ( cd "$WORK/r" && env -i PATH="${TOKEN:+$WORK/tokbin:}$WORK/bin:$PATH" HOME="$WORK" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
+  ( cd "$WORK/r" && env -i PATH="${TOKEN:+$WORK/tokbin:}$WORK/bin:$PATH" HOME="$WORK" TMPDIR="$WORK" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
       AUTHOR_NAME="$FIX_NAME" AUTHOR_EMAIL="$FIX_EMAIL" AGENT_EMAILS="$AGENT_EMAILS" \
       ALLOWED="${ALLOWED-true}" DENIED_WHY="${DENIED_WHY:-}" BASE_SHA="$BASE" ROUNDS="${ROUNDS:-0}" MAX_ROUNDS=2 \
       REFUSE_PATHS="${REFUSE:-$LOCKS}" MERGE="${MERGE:-}" KEEP_RANGE="${KEEPR-$kr}" RECORD_PATHS="${RECP-$rp}" RECORDS="$WORK/records.json" \
-      LOCK="${LOCK-$lk}" LOCKFILES="$LOCKS" ENV_FILE='' \
+      LOCK="${LOCK-$lk}" LOCKFILES="$LOCKS" ENV_FILE='' RELOCK_REF="${RREF-refs/handoff/relock}" \
       TRAILER_KEY=Deps-Verify-Round RECORD_TRAILER=Deps-Verify-Bump RECORDED="$(sed -n 's/^recorded=//p' "$WORK/out")" \
       HOLD_GATE_FILES="${HOLDGF:-}" HELD_PATCH="$WORK/held.patch" HELD="$(sed -n 's/^held=//p' "$WORK/out")" \
       HEAD_REF=renovate/x REPO=o/r APP_TOKEN="${TOKEN:-}" GITHUB_OUTPUT="$WORK/out" bash "$HERE/round.sh" "$1" ) >> "$WORK/log" 2>&1
 }
+# relocked: what the relock job hands on, as a ref beside the round. Its own
+# exit status. The round's branch is left where it was.
+relocked() {
+  local tip rc=0
+  : > "$WORK/out"; : > "$WORK/log"
+  tip="$(git -C "$WORK/r" rev-parse HEAD)"
+  phase relock || rc=$?
+  [ "$rc" -ne 0 ] || git -C "$WORK/r" update-ref refs/handoff/relock HEAD
+  git -C "$WORK/r" reset -q --hard "$tip"
+  return "$rc"
+}
+needed() { : > "$WORK/out"; phase needs-relock; sed -n 's/^needed=//p' "$WORK/out"; }
 round() {
+  # As the workflow: relock runs only for a round that says it needs it.
+  if [ -z "${NO_RELOCK:-}" ] && [ -e "$WORK/records.json" ] && [ "$(needed)" = true ]; then relocked || true; fi
   : > "$WORK/out"; : > "$WORK/log"
   ROUNDS="${1:-0}" phase check
   grep -qx 'ready=true' "$WORK/out" && ROUNDS="${1:-0}" phase push
@@ -214,6 +228,29 @@ repo; commit "$CLAUDE_EMAIL" package.json "$(printf '{\n  "peer": "5",\n  "x": "
 round
 expect "a version declaration with no record is refused" test "$(refused)" = 'package.json changed with no record in records.json'
 
+# The agent wrote the record, and a line of it becomes a trailer.
+repo; commit "$CLAUDE_EMAIL" package.json "$(printf '{\n  "peer": "5",\n  "x": "2"\n}')"
+records '[{"name":"peer","from":"4","to":"5\nDeps-Verify-Round: 9","why":"w"}]'
+round
+expect "a record that spans lines is no record"      test "$(refused)" = 'package.json changed with no record in records.json'
+records '[{"name":"gradle","from":21,"to":25},{"name":"peer","from":"4","to":"5\nDeps-Verify-Round: 9"},"x"]'
+round
+expect "beside a good one, only the good one is written" \
+  bash -c 'grep -qx "Deps-Verify-Bump: gradle 21 -> 25" <<<"$1" && [ "$(grep -c "^Deps-Verify-" <<<"$1")" = 2 ]' _ "$(body)"
+
+# The other author's version cannot be read: a checkout that left file contents
+# out and cannot fetch them. The line may have changed, so the round is refused.
+repo; git -C "$WORK/r" push -q origin renovate/x
+git -C "$WORK/origin.git" config uploadpack.allowFilter true
+git clone -q --filter=blob:none -b renovate/x "file://$WORK/origin.git" "$WORK/partial"
+rm -rf "$WORK/r"; mv "$WORK/partial" "$WORK/r"; mv "$WORK/origin.git" "$WORK/gone.git"
+commit "$CLAUDE_EMAIL" package.json "$(printf '{\n  "x": "3"\n}')"
+records '[{"name":"x","from":"2","to":"3","why":"w"}]'
+round
+expect "a diff that cannot be read refuses the round" \
+  test "$(refused)" = "the changes to package.json could not be read, so another author's lines cannot be protected"
+rm -rf "$WORK/gone.git"
+
 # A recorded companion version goes through, with its trailer.
 repo; commit "$CLAUDE_EMAIL" package.json "$(printf '{\n  "peer": "5",\n  "x": "2"\n}')"
 records '[{"name":"peer","from":"4","to":"5","why":"x 2 needs peer 5"}]'
@@ -236,20 +273,45 @@ expect "relock runs the lock command"                grep -qx 'install --package
 expect "the regenerated lockfile is in the round"    grep -qx 'package-lock.json' <(git -C "$WORK/r" show --format= --name-only HEAD)
 expect "and the round is still one commit"           test "$(git -C "$WORK/r" rev-list --count "$BASE..HEAD")" = 1
 printf '%s\n' '#!/usr/bin/env bash' 'echo "lock 2" > package-lock.json; echo x > stray.txt' > "$WORK/bin/npm"
-LOCKFILE=package-lock.json repo; commit "$CLAUDE_EMAIL" package.json "$(printf '{\n  "peer": "5",\n  "x": "2"\n}')"
-records '[{"name":"peer","from":"4","to":"5","why":"w"}]'
-round
+peer() { LOCKFILE=package-lock.json repo; commit "$CLAUDE_EMAIL" package.json "$(printf '{\n  "peer": "5",\n  "x": "2"\n}')"; records '[{"name":"peer","from":"4","to":"5","why":"w"}]'; }
+peer; round
 expect "a lock command that changes more than lockfiles refuses" test "$(refused)" = 'the lock command changed more than lockfiles: stray.txt'
-printf '%s\n' '#!/usr/bin/env bash' 'exit 1' > "$WORK/bin/npm"
-LOCKFILE=package-lock.json repo; commit "$CLAUDE_EMAIL" package.json "$(printf '{\n  "peer": "5",\n  "x": "2"\n}')"
-records '[{"name":"peer","from":"4","to":"5","why":"w"}]'
+printf '%s\n' '#!/usr/bin/env bash' 'echo ran >> "$HOME/npm-ran"; exit 1' > "$WORK/bin/npm"
+peer
+relocked && rc=0 || rc=$?
+expect "a failing lock command fails relock"         test "$rc" -ne 0
 round
-expect "a failing lock command refuses"              test "$(refused)" = 'the lock command failed in .: npm install --package-lock-only --ignore-scripts'
+expect "and the round, left without lockfiles, is refused" \
+  test "$(refused)" = 'the lockfiles were not regenerated (npm install --package-lock-only --ignore-scripts did not finish)'
 expect "and nothing is pushed"                       bash -c '! grep -q pushed=true "$1"' _ "$WORK/out"
+rm -f "$WORK/npm-ran"
+NO_RELOCK=1 round
+expect "check never runs the lock command itself"    test ! -e "$WORK/npm-ran"
+# A relock ref that also rewrites the round's own code, or is not there.
+printf '%s\n' '#!/usr/bin/env bash' 'echo "lock 2" > package-lock.json; echo "{}" > package.json' > "$WORK/bin/npm"
+peer; round
+expect "a relock that rewrites a version file refuses" test "$(refused)" = 'the lock command changed more than lockfiles: package.json'
+peer; RREF='' NO_RELOCK=1 round
+expect "a round that needs one and names no ref refuses" grep -q '^the lockfiles were not regenerated' <(refused)
+expect "and says so when asked"                      test "$(needed)" = true
+peer; LOCK='' RREF='' NO_RELOCK=1 round
+expect "a stack with no lock command needs none"     test "$(refused)" = "$NO_TOKEN"
+peer
+expect "and says so when asked"                      test "$(LOCK='' needed)" = false
+# A directory git would print quoted, and a declaration below its lockfile.
+LOCKFILE=package-lock.json repo; mkdir -p "$WORK/r/café"; commit "$CLAUDE_EMAIL" "café/package.json" '{"peer": "5"}'
+expect "a version file in a non-ASCII directory needs relock" test "$(needed)" = true
+LOCKFILE=package-lock.json repo; commit "$CLAUDE_EMAIL" src/a.ts
+expect "a round that changed no version needs none"  test "$(needed)" = false
+# Only what is committed counts: the agent's job is asked with its leftovers in place.
+peer; rm "$WORK/r/package-lock.json"
+expect "a lockfile deleted but not committed still needs relock" test "$(needed)" = true
+repo; commit "$CLAUDE_EMAIL" package.json "$(printf '{\n  "peer": "5",\n  "x": "2"\n}')"; echo x > "$WORK/r/package-lock.json"
+expect "a lockfile nobody committed needs none"      test "$(needed)" = false
 rm -f "$WORK/bin/npm"
 repo; commit "$CLAUDE_EMAIL" package.json "$(printf '{\n  "peer": "5",\n  "x": "2"\n}')"
 records '[{"name":"peer","from":"4","to":"5","why":"w"}]'
-round
+NO_RELOCK=1 round
 expect "no lockfile near the declaration: nothing to relock" test "$(refused)" = "$NO_TOKEN"
 
 # Merge mode: the update job merges the base into a conflicted branch. The

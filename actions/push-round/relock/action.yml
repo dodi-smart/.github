@@ -1,0 +1,38 @@
+# Regenerate the lockfiles a round's version changes need, as one commit on top
+# of it. The lock command runs the pull request's own code (a Gradle build
+# script, say), so this goes in a job with no secret and no agent. push-round
+# takes the lockfiles, and nothing else, from the commit it leaves.
+#
+# The checkout is at the round's tip. The rules are in round.sh's relock.
+name: Relock a round
+description: Run the stack's lock command beside each version file a round changed, and commit what it wrote.
+
+inputs:
+  ask:          { description: "'true': run nothing, only say in `needed` whether the round needs this", default: 'false' }
+  base-sha:     { description: 'The head before the agent ran', required: true }
+  author-name:  { description: 'The identity the commit is written as', required: true }
+  author-email: { description: 'Its email', required: true }
+  record-paths: { description: 'ERE of version files, as push-round gets it', required: true }
+  lock:         { description: "The stack's lock command, run in the lockfile's directory. Empty: nothing ever needs relock", required: true }
+  lockfiles:    { description: 'ERE of lockfiles', required: true }
+  env-file:     { description: 'Sourced before the lock command (setup-stack env-file)', default: '' }
+  hold-gate-files: { description: 'As push-round gets it, so both start from the same files', default: 'false' }
+
+outputs:
+  needed: { description: "ask: 'true' when the round changed a version file with a lockfile beside or above it", value: '${{ steps.round.outputs.needed }}' }
+
+runs:
+  using: composite
+  steps:
+    - id: round
+      shell: bash
+      env:
+        BASE_SHA:        ${{ inputs.base-sha }}
+        AUTHOR_NAME:     ${{ inputs.author-name }}
+        AUTHOR_EMAIL:    ${{ inputs.author-email }}
+        RECORD_PATHS:    ${{ inputs.record-paths }}
+        LOCK:            ${{ inputs.lock }}
+        LOCKFILES:       ${{ inputs.lockfiles }}
+        ENV_FILE:        ${{ inputs.env-file }}
+        HOLD_GATE_FILES: ${{ inputs.hold-gate-files }}
+      run: '"$GITHUB_ACTION_PATH/../round.sh" ${{ inputs.ask == ''true'' && ''needs-relock'' || ''relock'' }}'

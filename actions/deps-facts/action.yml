@@ -1,0 +1,30 @@
+# What deps-verify knows about a dependency PR's branch: the fix rounds already
+# on it, and whether a fix may be pushed to it. Read from the checkout's head,
+# before any agent commit is on it.
+#
+# The verify job tells the agent these, and the publish job acts on them. Each
+# runs this for itself: publish takes no fact from the job the agent ran in.
+name: Dependency PR facts
+description: Count the fix rounds on a dependency PR and check that Renovate ignores the fix author.
+
+inputs:
+  base-ref:  { description: 'The PR base branch', required: true }
+  fix-email: { description: 'The author every fix round carries', required: true }
+
+outputs:
+  fix-rounds: { description: 'Fix rounds this PR already carries', value: '${{ steps.facts.outputs.fix-rounds }}' }
+  fixes:      { description: 'Those commits, one `<sha> <subject>` per line, or `none`', value: '${{ steps.facts.outputs.fixes }}' }
+  regenerate: { description: 'Generated files a merge of the base reset since the last round', value: '${{ steps.facts.outputs.regenerate }}' }
+  fix-push:   { description: '"true" when Renovate ignores the fix author here', value: '${{ steps.facts.outputs.fix-push }}' }
+  why:        { description: 'What fix-push was decided on', value: '${{ steps.facts.outputs.why }}' }
+
+runs:
+  using: composite
+  steps:
+    - id: facts
+      shell: bash
+      env:
+        BASE_REF:  ${{ inputs.base-ref }}
+        FIX_EMAIL: ${{ inputs.fix-email }}
+        OWNER:     ${{ github.repository_owner }}
+      run: '"$GITHUB_ACTION_PATH/facts.sh"'

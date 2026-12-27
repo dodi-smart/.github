@@ -7,6 +7,11 @@
 # the stack's version files, never a version Renovate chose and never a
 # hand-edited lockfile, at most two rounds, each one a plain commit anyone can
 # read or revert. A fix is still evidence.
+#
+# The agent never shares a job with the org App key:
+#   gate -> verify (the agent) -> relock (only for a new version) -> publish
+# Only publish holds the key, and it runs no agent and nothing from the pull
+# request. actions/agent-handoff carries the work between them.
 name: Dependency Verification
 
 on:
@@ -78,6 +83,22 @@ concurrency:
 
 # Every job grants its own, so one added later starts with nothing.
 permissions: {}
+
+# The identity every fix commit carries. It is also the author the shared
+# Renovate preset lists under gitIgnoredAuthors, so Renovate keeps owning a
+# branch this workflow has committed to. Change both together.
+# FIX_ID is the user id inside FIX_EMAIL. The agent is told to commit as this
+# identity (run-agent bot-name and bot-id), and push-round writes its one commit
+# per round as this author whatever the agent used.
+env:
+  FIX_NAME:  github-actions[bot]
+  FIX_ID:    '41898282'
+  FIX_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+  # What the agent writes and publish reads, and how large each may be.
+  HANDOFF_FILES: |
+    deps-verdict.json 16384
+    deps-verdict.md 20000
+    deps-bumps.json 65536
 
 jobs:
   # Everything before the build, in ONE short job: which pull request,
@@ -356,34 +377,35 @@ jobs:
           weight:             ${{ inputs.runner-weight }}
           labels:             ${{ inputs.runner-labels }}
 
-  # The build (here, when the repo has no pr-checks), the agent, then a
-  # deterministic push and publish. A green verdict stays on the light pool;
-  # anything that needs a build or a fix takes the heavy one.
+  # The build (here, when the repo has no pr-checks) and the agent. A green
+  # verdict stays on the light pool; anything that needs a build or a fix takes
+  # the heavy one. Lock file maintenance has nothing for an agent to read, so it
+  # goes straight to publish.
+  #
+  # The agent reads release notes and logs other people wrote and has a shell, so
+  # this job holds no org App key and no `id-token: write` (Self test checks it).
+  # The agent works with this job's own GITHUB_TOKEN, which only reads.
   verify:
     needs: [gate]
-    if: needs.gate.outputs.proceed == 'true'
+    if: needs.gate.outputs.proceed == 'true' && needs.gate.outputs.judge == 'agent'
     runs-on: ${{ fromJson(needs.gate.outputs.runner) }}
     timeout-minutes: 120
     permissions:
       contents: read
-      pull-requests: write
-      id-token: write
+      pull-requests: read
       actions: read   # the failed jobs' logs of the pr-checks run
+    # All of it comes from the job the agent ran in. `verdict` is this job's own
+    # build, for a repo with no pr-checks to ask. The rest only says what publish
+    # should fetch and how it words a missing report.
+    outputs:
+      verdict: ${{ steps.result.outputs.verdict }}
+      commits: ${{ steps.pack.outputs.commits }}
+      relock:  ${{ steps.relock.outputs.needed }}
+      report:  ${{ steps.agent.outputs.report }}
+      skipped: ${{ steps.agent.outputs.skipped }}
     env:
       GH_TOKEN: ${{ github.token }}
       REPO:     ${{ github.repository }}
-      PR:       ${{ needs.gate.outputs.number }}
-      HEAD_REF: ${{ needs.gate.outputs.head-ref }}
-      BASE_REF: ${{ needs.gate.outputs.base-ref }}
-      # The identity every fix commit carries. It is also the author the shared
-      # Renovate preset lists under gitIgnoredAuthors, so Renovate keeps owning
-      # a branch this job has committed to. Change both together.
-      # FIX_ID is the user id inside FIX_EMAIL. The agent is told to commit as
-      # this identity (run-agent bot-name and bot-id), and the push step writes
-      # its one commit per round as this author whatever the agent used.
-      FIX_NAME:  github-actions[bot]
-      FIX_ID:    '41898282'
-      FIX_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
     steps:
       - uses: dodi-smart/.github/actions/runner-report@v1
         with:
@@ -391,9 +413,9 @@ jobs:
 
       # The PR's head commit, not the merge ref: a fix is committed on top of
       # it. By SHA, not branch, so a PR merged or closed while the job queued
-      # still checks out; the `open` step stops it before anything is pushed
-      # or published. No credentials persist. Dependency install scripts run
-      # below, and a token they could read is a token they could push with.
+      # still checks out; publish's `open` step stops it before anything is
+      # pushed or published. No credentials persist: dependency install scripts
+      # run below.
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.gate.outputs.head-sha }}
@@ -423,44 +445,24 @@ jobs:
           flutter-version: ${{ inputs.flutter-version }}
           rust-toolchain:  ${{ inputs.rust-toolchain }}
 
-      # Facts the agent and the publish step both need, computed once.
-      #   fix-rounds: fix commits this job pushed to the branch. The push step
-      #               writes each round as ONE commit with a Deps-Verify-Round
-      #               trailer, so the count never depends on a subject the
-      #               agent chose.
-      #   base-sha:   the head before the agent, so its commits can be isolated
-      # It also sets the commit identity, before the agent can commit anything.
+      # For the prompt. publish reads them again for itself.
       - id: facts
-        run: |
+        uses: dodi-smart/.github/actions/deps-facts@v1
+        with:
+          base-ref:  ${{ needs.gate.outputs.base-ref }}
+          fix-email: ${{ env.FIX_EMAIL }}
+
+      # Before the agent can commit anything.
+      - run: |
           set -euo pipefail
           git config user.name  "$FIX_NAME"
           git config user.email "$FIX_EMAIL"
-          # Only commits this PR adds: a fix merged with an earlier PR is in the
-          # base branch's history and is not a round spent on this one.
-          fixes=$(git log --format='%h %s%x09%(trailers:key=Deps-Verify-Round,valueonly,separator=)' \
-                    "origin/$BASE_REF..HEAD" | awk -F'\t' '$2 != "" { print $1 }')
-          rounds=$(printf '%s' "$fixes" | grep -c . || true)
-          # Generated files pr-iterate's `update-deps` took from the base when
-          # they conflicted, named on its merge commit: the agent regenerates them.
-          # Only those since the last fix round: an earlier round regenerated the rest.
-          regen=$(git log --format='%(trailers:key=Deps-Verify-Round,valueonly,separator=)%x09%(trailers:key=Deps-Verify-Regenerate,valueonly,separator=%x1f)' \
-                    "origin/$BASE_REF..HEAD" | awk -F'\t' '$1 != "" { exit } { print $2 }' | tr '\037' '\n' \
-                    | sed '/^$/d' | sort -u | paste -sd ' ' -)
-          {
-            echo "regenerate=$regen"
-            echo "fix-rounds=$rounds"
-            echo "base-sha=$(git rev-parse HEAD)"
-            echo "fixes<<EOF_FIXES"
-            printf '%s\n' "${fixes:-none}"
-            echo "EOF_FIXES"
-          } >> "$GITHUB_OUTPUT"
-          echo "fix-rounds=$rounds"
 
       # claude-code-action stops a run whose actor is a bot outside allowed-bots.
       # A workflow_run's actor is whoever pushed the commit PR Checks ran on, so
-      # after a fix round it is the App this job pushed with, and re-verifying
+      # after a fix round it is the App publish pushed with, and re-verifying
       # our own fix was refused. That actor is allowed only when the head commit
-      # is a fix round of this job: the fix author and the push step's trailer.
+      # is a fix round of this workflow: the fix author and push-round's trailer.
       # Any other bot still stops the agent.
       - id: actor
         env:
@@ -481,46 +483,6 @@ jobs:
               ;;
           esac
           echo "fix-pusher=$extra" >> "$GITHUB_OUTPUT"
-
-      # Renovate stops rebasing a branch, so its PR can never automerge, once the
-      # branch carries a commit by an author it does not ignore. A fix is pushed
-      # only where the repo's Renovate config ignores FIX_EMAIL: listed in its
-      # own gitIgnoredAuthors, or inherited from this repo's preset
-      # (`default.json` lists it). Elsewhere the agent is told not to commit and
-      # the push step refuses, so the PR ends needs-manual, as it did before
-      # fixes were pushed at all. The config is the first file in Renovate's own
-      # search order, read from the checkout. A repo with none is not configured
-      # by Renovate here, so a push is not held back. The match is textual: a
-      # mention in a comment counts.
-      - id: renovate
-        env:
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          set -euo pipefail
-          cfg=''
-          for f in renovate.json renovate.json5 .github/renovate.json .github/renovate.json5 \
-                   .gitlab/renovate.json .gitlab/renovate.json5 .renovaterc .renovaterc.json .renovaterc.json5; do
-            if [ -f "$f" ]; then cfg="$f"; break; fi
-          done
-          if [ -z "$cfg" ] && [ -f package.json ] && jq -e '.renovate' package.json >/dev/null 2>&1; then
-            cfg=package.json
-          fi
-          preset="[\"']github>${OWNER}/\\.github(#[^\"']*)?[\"']"
-          if [ -z "$cfg" ]; then
-            ok=true; why="no Renovate config in the repo"
-          elif grep -qF "$FIX_EMAIL" "$cfg"; then
-            ok=true; why="$cfg lists the fix author in gitIgnoredAuthors"
-          elif grep -qE "$preset" "$cfg"; then
-            ok=true; why="$cfg extends the shared preset, which ignores the fix author"
-          else
-            ok=false
-            why="Renovate does not ignore the fix author here: add \"$FIX_EMAIL\" to gitIgnoredAuthors in $cfg, or extend the shared preset"
-          fi
-          {
-            echo "fix-push=$ok"
-            echo "why=$why"
-          } >> "$GITHUB_OUTPUT"
-          echo "fix-push=$ok: $why"
 
       # Logs do not cross jobs, so a red pr-checks verdict fetches the failed
       # jobs' logs here, where the agent reads them.
@@ -576,18 +538,18 @@ jobs:
       # Opus when there is something to fix or a major to read; Sonnet when the
       # build is green on a minor or patch, where the work is reading notes.
       #
-      # The agent commits and never pushes. The push is the deterministic step
-      # after it, which checks what the commits touch first.
+      # The agent commits and never pushes. publish does, in a job of its own,
+      # after checking what the commits touch.
       #
       # `allowed-bots` is load-bearing. Without it the action aborts with
       # "Workflow initiated by non-human actor", and every run here is
       # bot-initiated. Named explicitly rather than '*', from the gate's list,
-      # plus the App that pushed this job's own fix round (the `actor` step).
+      # plus the App that pushed this workflow's own fix round (the `actor` step).
       - id: agent
-        if: needs.gate.outputs.judge == 'agent'
         uses: dodi-smart/.github/actions/run-agent@v1
         with:
-          oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          oauth-token:        ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          agent-github-token: ${{ github.token }}
           # actions/pick-model sets the model and the cap: red gets the most
           # turns, a green minor 40, because it reads notes for a dozen
           # packages in a group. run-agent's `why` names the cap when it is
@@ -603,13 +565,13 @@ jobs:
           agent-hooks:             ${{ vars.AGENT_HOOKS }}
           allowed-bots: ${{ needs.gate.outputs.dependency-bots }}${{ steps.actor.outputs.fix-pusher }}
           # claude-code-action sets its own git identity on the checkout, over
-          # the `git config` of the facts step, so without these the agent
-          # commits as claude[bot]. The push step accepts both identities and
+          # the `git config` above, so without these the agent
+          # commits as claude[bot]. push-round accepts both identities and
           # rewrites the round to ours either way.
           bot-name: ${{ env.FIX_NAME }}
           bot-id:   ${{ env.FIX_ID }}
           # run-agent writes a needs-manual verdict naming the cause whenever
-          # the agent leaves no valid one, so publish reads one file always.
+          # the agent leaves no valid one, so publish reads one file.
           # Under run-agent's output-dir, as are the prompt's other files.
           report-file:     ${{ runner.temp }}/agent-out/deps-verdict.json
           report-valid:    '.verdict | IN("verified", "fixed", "needs-manual")'
@@ -629,7 +591,7 @@ jobs:
             - Source: ${{ needs.gate.outputs.mode == 'ci' && format('the repo''s own PR checks run, {0}. The failed jobs'' logs are in `{1}/deps-logs/ci.log`.', needs.gate.outputs.url, runner.temp) || format('this job''s own build. Each step''s output is in `{0}/deps-logs/<step>.log`.', runner.temp) }}
             - Update kind: `${{ needs.gate.outputs.update }}`.
             - Fix rounds already pushed: ${{ steps.facts.outputs.fix-rounds }} of 2.
-            - A fix can be pushed here: ${{ steps.renovate.outputs.fix-push == 'true' && 'yes' || format('no. {0}', steps.renovate.outputs.why) }}
+            - A fix can be pushed here: ${{ steps.facts.outputs.fix-push == 'true' && 'yes' || format('no. {0}', steps.facts.outputs.why) }}
             - Fix commits already on this branch:
               ${{ steps.facts.outputs.fixes }}
             - Generated files a merge of the base reset to the base's version: ${{ steps.facts.outputs.regenerate || 'none' }}.
@@ -676,7 +638,7 @@ jobs:
                it cannot, commit nothing: the verdict is `needs-manual`, and
                its blocker line names the fix you would have made.
                - Make the smallest change that fixes it.
-               - NEVER edit a lockfile. The job regenerates lockfiles with the
+               - NEVER edit a lockfile. A later job regenerates lockfiles with the
                  stack's own command after you finish.
                - NEVER change a version this PR's update set. Renovate chose it.
                - You MAY change another version declaration when the update's
@@ -691,7 +653,7 @@ jobs:
                - Re-run the failed commands until they pass.
                - Commit with `git commit -m "chore(deps): adapt to <pkg> <version>"`
                  and a body of one or two lines naming what changed.
-               - Do NOT push. A later step checks and pushes your commits.
+               - Do NOT push. A later job checks and pushes your commits.
             5a. For a major (update kind `major`), also find the migration
                guide (release notes, a MIGRATION, UPGRADING or CHANGELOG file
                upstream, or the project's upgrade docs) and read the section
@@ -733,43 +695,235 @@ jobs:
             then still leaves a report.
             Do not comment on, label, merge or approve the pull request yourself.
 
-      # Lock file maintenance has no agent report. A green build is `verified`
-      # with this fixed verdict, written where the agent's would be, so verdict
-      # has one path.
-      - if: needs.gate.outputs.judge == 'lockfile'
+      # What the agent left, on every path that reached it: commits as a bundle,
+      # and the three files the prompt names. Nothing else crosses.
+      - id: pack
+        if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
+        uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:  pack
+          name:     deps-verify-round
+          base-sha: ${{ needs.gate.outputs.head-sha }}
+          dir:      ${{ runner.temp }}/agent-out
+          files:    ${{ env.HANDOFF_FILES }}
+
+      # Whether the round changed a version whose lockfile has to follow. A wrong
+      # answer only makes publish refuse the round: push-round asks again.
+      - id: relock
+        if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
+        uses: dodi-smart/.github/actions/push-round/relock@v1
+        with:
+          ask:          'true'
+          base-sha:     ${{ needs.gate.outputs.head-sha }}
+          author-name:  ${{ env.FIX_NAME }}
+          author-email: ${{ env.FIX_EMAIL }}
+          record-paths: ${{ steps.setup.outputs.version-files }}
+          lock:         ${{ steps.setup.outputs.lock }}
+          lockfiles:    ${{ steps.setup.outputs.lockfiles }}
+
+  # The lockfiles of a round that changed a version. The stack's lock command
+  # runs code from the pull request (a Gradle build script), so it runs neither
+  # beside the agent, who could rewrite what it writes, nor in publish. This job
+  # holds no secret. publish takes only lockfiles from it, and refuses a round
+  # that needed this job and has nothing from it.
+  relock:
+    needs: [gate, verify]
+    if: ${{ !cancelled() && needs.verify.outputs.relock == 'true' }}
+    runs-on: ${{ fromJson(needs.gate.outputs.runner) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: ${{ needs.gate.outputs.runner }}
+
+      # As in publish, whose comment says why. Only the checkout gets the empty
+      # home: the lock command needs the one its toolchain lives in, and
+      # agent-handoff drops git's settings before it runs.
+      - id: fresh
         run: |
           set -euo pipefail
-          reason="Lock file maintenance; the repo's checks passed."
-          # run-agent did not run, so its output-dir does not exist yet.
-          ( umask 077; mkdir -p "$RUNNER_TEMP/agent-out" )
-          jq -nc --arg r "$reason" '{verdict: "verified", reason: $r}' > "$RUNNER_TEMP/agent-out/deps-verdict.json"
-          echo "No dependency versions changed, only lock files." > "$RUNNER_TEMP/agent-out/deps-verdict.md"
+          rm -rf "${GITHUB_WORKSPACE:?}/.git"
+          mkdir -p "$RUNNER_TEMP/home"
+          printf '[safe]\n\tdirectory = *\n' > "$RUNNER_TEMP/home/.gitconfig"
 
-      # Still the same open PR at the head this job checked out. A PR merged,
-      # closed or pushed to while the job ran gets nothing pushed or
+      - uses: actions/checkout@v7
+        env:
+          HOME: ${{ runner.temp }}/home
+          GIT_CONFIG_NOSYSTEM: '1'
+        with:
+          ref: ${{ needs.gate.outputs.head-sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      # The toolchain of the PR's head, as in verify.
+      - id: setup
+        uses: dodi-smart/.github/actions/setup-stack@v1
+        with:
+          stack:           ${{ needs.gate.outputs.stack }}
+          isolate:         true
+          cache:           false
+          env:             ${{ inputs.env }}
+          java-version:    ${{ inputs.java-version }}
+          node-version:    ${{ inputs.node-version }}
+          bun-version:     ${{ inputs.bun-version }}
+          flutter-version: ${{ inputs.flutter-version }}
+          rust-toolchain:  ${{ inputs.rust-toolchain }}
+
+      - id: round
+        uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:  intake
+          name:     deps-verify-round
+          base-sha: ${{ needs.gate.outputs.head-sha }}
+          checkout: 'true'
+
+      # Commits publish will refuse too: nothing to relock.
+      - id: relock
+        if: steps.round.outputs.refused == ''
+        uses: dodi-smart/.github/actions/push-round/relock@v1
+        with:
+          base-sha:        ${{ needs.gate.outputs.head-sha }}
+          author-name:     ${{ env.FIX_NAME }}
+          author-email:    ${{ env.FIX_EMAIL }}
+          record-paths:    ${{ steps.setup.outputs.version-files }}
+          lock:            ${{ steps.setup.outputs.lock }}
+          lockfiles:       ${{ steps.setup.outputs.lockfiles }}
+          env-file:        ${{ steps.setup.outputs.env-file }}
+          hold-gate-files: 'true'
+
+      - if: steps.relock.outcome == 'success'
+        uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:  pack
+          name:     deps-verify-relock
+          base-sha: ${{ needs.gate.outputs.head-sha }}
+
+  # Pushes the round and writes the verdict. This job holds the org App key, so
+  # it runs no agent and nothing from the pull request: it reads the checkout and
+  # never executes it. What the jobs above hand over is untrusted. The PR, its
+  # head and base come from the gate, and the fix rounds, the Renovate check and
+  # the path rules are worked out again here.
+  #
+  # It runs whenever the gate proceeded, so a verify job that died on the way (a
+  # lost runner, its timeout) still ends in a comment. `cancelled()` is the whole
+  # run: a newer push replaced it, and that push's run decides.
+  publish:
+    needs: [gate, verify, relock]
+    if: ${{ !cancelled() && needs.gate.outputs.proceed == 'true' }}
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write   # the comment, and the label without the App
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO:     ${{ github.repository }}
+      PR:       ${{ needs.gate.outputs.number }}
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+
+      # A self-hosted runner keeps its workspace and its home between jobs, and
+      # the agent's job may have been the last one here. Git reads hooks and
+      # settings from both, and a clone an earlier job made without file contents
+      # stays one. So nothing below starts from either: the checkout makes a new
+      # .git, and git's settings come from a new home, whose one line lets git
+      # read a workspace another user owns (a mounted one). First, and with no
+      # `if:`, so when it fails nothing after it runs.
+      - id: fresh
+        # Two fixed values under RUNNER_TEMP, never workflow input.
+        # arbitre ignore=github-env
+        run: |
+          set -euo pipefail
+          rm -rf "${GITHUB_WORKSPACE:?}/.git"
+          mkdir -p "$RUNNER_TEMP/home"
+          printf '[safe]\n\tdirectory = *\n' > "$RUNNER_TEMP/home/.gitconfig"
+          { echo "HOME=$RUNNER_TEMP/home"; echo "GIT_CONFIG_NOSYSTEM=1"; } >> "$GITHUB_ENV"
+
+      # Still the same open PR at the head verify worked on. A PR merged,
+      # closed or pushed to while verify ran gets nothing pushed or
       # published, and the run stays green: a verdict on a PR that moved on
       # is noise, and the push for the new head is the next run's.
       - id: open
-        if: ${{ !cancelled() }}
         uses: dodi-smart/.github/actions/pr-facts@v1
         with:
           number:       ${{ needs.gate.outputs.number }}
           expected-sha: ${{ needs.gate.outputs.head-sha }}
 
+      # With commits to check, every file's content is fetched here: push-round
+      # compares versions of a file, and no credentials persist to fetch one
+      # later. `commits` comes from verify, and a wrong 0 only makes such a
+      # comparison fail, which refuses the round.
+      - if: steps.open.outputs.found == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.head-sha }}
+          fetch-depth: 0
+          filter: ${{ (needs.verify.outputs.commits == '' || needs.verify.outputs.commits == '0') && 'blob:none' || '' }}
+          persist-credentials: false
+
+      # The rules a round is held to, with no toolchain, and the branch's facts,
+      # both before anything of the agent's is on this checkout.
+      - id: stack
+        if: steps.open.outputs.found == 'true'
+        uses: dodi-smart/.github/actions/setup-stack/resolve@v1
+        with:
+          stack: ${{ needs.gate.outputs.stack }}
+
+      - id: facts
+        if: steps.open.outputs.found == 'true'
+        uses: dodi-smart/.github/actions/deps-facts@v1
+        with:
+          base-ref:  ${{ needs.gate.outputs.base-ref }}
+          fix-email: ${{ env.FIX_EMAIL }}
+
+      # Lock file maintenance has no agent report. A green build is `verified`
+      # with this fixed verdict, written where the agent's would be, so verdict
+      # has one path.
+      - if: steps.open.outputs.found == 'true' && needs.gate.outputs.judge == 'lockfile'
+        run: |
+          set -euo pipefail
+          reason="Lock file maintenance; the repo's checks passed."
+          # verify did not run, so nothing was handed over.
+          mkdir -p "$RUNNER_TEMP/agent-out"
+          jq -nc --arg r "$reason" '{verdict: "verified", reason: $r}' > "$RUNNER_TEMP/agent-out/deps-verdict.json"
+          echo "No dependency versions changed, only lock files." > "$RUNNER_TEMP/agent-out/deps-verdict.md"
+
+      - id: round
+        if: steps.facts.outcome == 'success' && needs.gate.outputs.judge == 'agent'
+        uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:  intake
+          name:     deps-verify-round
+          base-sha: ${{ needs.gate.outputs.head-sha }}
+          dir:      ${{ runner.temp }}/agent-out
+          files:    ${{ env.HANDOFF_FILES }}
+          checkout: 'true'
+
+      - if: steps.round.outcome == 'success' && needs.relock.result == 'success'
+        uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:  intake
+          name:     deps-verify-relock
+          base-sha: ${{ needs.gate.outputs.head-sha }}
+
       # The only push, through actions/push-round, which checks every commit
-      # before any token exists, regenerates lockfiles with the stack's lock
-      # command, then mints the App token and pushes one commit per round with
-      # a Deps-Verify-Round trailer and a Deps-Verify-Bump per recorded
-      # companion bump. Renovate's own lines (`keep-range`) are never changed.
-      # A repo whose Renovate config does not ignore the fix author refuses
-      # here (`renovate` step). AGENT_EMAILS is the fix identity and
-      # claude-code-action's own, which it falls back to; anything else is
-      # refused, never rewritten.
+      # before any token exists, takes relock's lockfiles, then mints the App
+      # token and pushes one commit per round with a Deps-Verify-Round trailer
+      # and a Deps-Verify-Bump per recorded companion bump. Renovate's own lines
+      # (`keep-range`) are never changed. A repo whose Renovate config does not
+      # ignore the fix author refuses here (`facts`). AGENT_EMAILS is the fix
+      # identity and claude-code-action's own, which it falls back to; anything
+      # else is refused, never rewritten.
       - id: push
-        if: ${{ !cancelled() && steps.open.outputs.found == 'true' && needs.gate.outputs.judge == 'agent' }}
+        if: steps.round.outcome == 'success' && steps.round.outputs.refused == ''
         uses: dodi-smart/.github/actions/push-round@v1
         with:
-          base-sha:       ${{ steps.facts.outputs.base-sha }}
+          base-sha:       ${{ needs.gate.outputs.head-sha }}
           head-ref:       ${{ needs.gate.outputs.head-ref }}
           rounds:         ${{ steps.facts.outputs.fix-rounds }}
           trailer-key:    Deps-Verify-Round
@@ -778,26 +932,26 @@ jobs:
           agent-emails: |
             ${{ env.FIX_EMAIL }}
             41898282+claude[bot]@users.noreply.github.com
-          allowed:        ${{ steps.renovate.outputs.fix-push }}
-          denied-why:     ${{ steps.renovate.outputs.why }}
-          refuse-paths:   ${{ steps.setup.outputs.lockfiles }}
-          keep-range:     origin/${{ needs.gate.outputs.base-ref }}..${{ steps.facts.outputs.base-sha }}
-          record-paths:   ${{ steps.setup.outputs.version-files }}
+          allowed:        ${{ steps.facts.outputs.fix-push }}
+          denied-why:     ${{ steps.facts.outputs.why }}
+          refuse-paths:   ${{ steps.stack.outputs.lockfiles }}
+          keep-range:     origin/${{ needs.gate.outputs.base-ref }}..${{ needs.gate.outputs.head-sha }}
+          record-paths:   ${{ steps.stack.outputs.version-files }}
           records-file:   ${{ runner.temp }}/agent-out/deps-bumps.json
           record-trailer: Deps-Verify-Bump
-          lock:           ${{ steps.setup.outputs.lock }}
-          lockfiles:      ${{ steps.setup.outputs.lockfiles }}
-          env-file:       ${{ steps.setup.outputs.env-file }}
+          lock:           ${{ steps.stack.outputs.lock }}
+          relock-ref:     refs/handoff/deps-verify-relock
+          lockfiles:      ${{ steps.stack.outputs.lockfiles }}
           # A round whose only guard findings are gate files (a lint config
           # migrated for the update's deprecation) pushes the code and holds
-          # those files back as a patch for a person, which publish shows. A
+          # those files back as a patch for a person, which the comment shows. A
           # gate file is still never pushed; a weakened test still refuses all.
           hold-gate-files: 'true'
           client-id:      ${{ secrets.GH_APP_CLIENT_ID }}
           private-key:    ${{ secrets.GH_APP_PRIVATE_KEY }}
 
-      # For publish's labels, so a repo that has never seen a verdict label
-      # gets it created. After push-round, which ran the lock tooling.
+      # For the labels, so a repo that has never seen a verdict label
+      # gets it created.
       - id: app-token
         if: ${{ !cancelled() && steps.open.outputs.found == 'true' }}
         uses: dodi-smart/.github/actions/app-token@v1
@@ -806,7 +960,7 @@ jobs:
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
           permissions: issues:write pull-requests:write
 
-      # The verdict is written HERE and in `publish`, from the verdict files,
+      # The verdict is written HERE and in the `publish` step, from the verdict files,
       # never by the agent. One label, the others removed, so a PR never carries two
       # verdicts. A build that is red and was not fixed is needs-manual whatever
       # the agent wrote, and a branch that carries fix commits is `fixed`, never
@@ -830,20 +984,22 @@ jobs:
           PUSHED:   ${{ steps.push.outputs.pushed }}
           HELD:     ${{ steps.push.outputs.held }}
           HELD_PATCH: ${{ steps.push.outputs.held-patch }}
-          # `result` is empty when a step before it failed. The gate's verdict is
-          # the same string in ci mode, so it stands in; both empty means unknown.
-          VERDICT:  ${{ steps.result.outputs.verdict || needs.gate.outputs.verdict }}
+          # The gate's, read from pr-checks. Only a repo with none is judged by
+          # verify's own build; empty then means it never finished: unknown.
+          VERDICT:  ${{ needs.gate.outputs.mode == 'own' && needs.verify.outputs.verdict || needs.gate.outputs.verdict }}
           INTENT:   ${{ needs.gate.outputs.intent }}
           HEAD_SHA: ${{ needs.gate.outputs.head-sha }}
           ROUNDS:   ${{ steps.facts.outputs.fix-rounds }}
-          REFUSED:  ${{ steps.push.outputs.refused }}
+          REFUSED:  ${{ steps.push.outputs.refused || steps.round.outputs.refused }}
+          UNREADABLE: ${{ steps.round.outputs.refused }}   # the commits themselves, before any rule
           JSON:     ${{ runner.temp }}/agent-out/deps-verdict.json
           MD:       ${{ runner.temp }}/agent-out/deps-verdict.md
           COMMENT:  ${{ runner.temp }}/deps-comment.md
           # `fallback` when run-agent wrote the report; `workflow-mismatch` when
           # the agent was not started on purpose. Empty when it never ran.
-          REPORT_SOURCE: ${{ steps.agent.outputs.report }}
-          AGENT_SKIPPED: ${{ steps.agent.outputs.skipped }}
+          REPORT_SOURCE: ${{ needs.verify.outputs.report }}
+          AGENT_SKIPPED: ${{ needs.verify.outputs.skipped }}
+          AGENT_JOB:     ${{ needs.verify.result }}
           # The last deps-verify comment, as the gate read it (sticky-comment read).
           PREVIOUS: ${{ needs.gate.outputs.previous-comment }}
         run: |
@@ -853,9 +1009,15 @@ jobs:
           reason=$(jq -r '.reason // .why // empty' "$JSON" 2>/dev/null || true)
           case "$agent" in verified|fixed|needs-manual) ;; *) missing=true ;; esac
           if [ "$missing" = true ]; then
-            reason="A step before the agent failed, so the agent did not run. See the run log."
+            reason="The verify job left no verdict that can be read (it ended in ${AGENT_JOB:-unknown}). See the run log."
+          elif [ -z "${ROUNDS:-}" ]; then
+            missing=true
+            reason="The branch could not be read, so its fix rounds are unknown. See the run log."
           fi
-          [ -s "$MD" ] || printf 'Build: %s. No package table, because the agent wrote no report.\n' "\`${VERDICT:-unknown}\`" > "$MD"
+          if [ ! -s "$MD" ]; then
+            mkdir -p "$(dirname "$MD")"
+            printf 'Build: %s. No package table, because there is no report to read.\n' "\`${VERDICT:-unknown}\`" > "$MD"
+          fi
 
           # Gate files a round held back (push-round hold-gate-files), as a
           # suggested patch between two markers. A run that held nothing keeps
@@ -898,7 +1060,7 @@ jobs:
           # The job's facts decide; the agent's word only counts when they agree.
           # A fix that is only held gate files is a suggestion, not a missing fix:
           # what decides is whether the build is still red without it.
-          if   [ "$VERDICT" != green ] || [ "$missing" = true ]; then label=needs-manual
+          if   [ "$VERDICT" != green ] || [ "$missing" = true ] || [ -n "${UNREADABLE:-}" ]; then label=needs-manual
           elif [ "$agent" = needs-manual ]; then label=needs-manual
           elif [ "$ROUNDS" -gt 0 ];         then label=fixed          # green, with fix commits on the branch
           elif [ "$agent" = fixed ] && ! { [ -n "${HELD:-}" ] && [ "$HELD" != carried ] && [ -z "${REFUSED:-}" ]; }; then
@@ -995,7 +1157,7 @@ jobs:
   # The `if:` drops only what release.sh would leave (a person's PR, a bot's
   # request) and tests the SHAPE of a bot login, so it stays looser than it.
   release:
-    needs: [gate, verify]
+    needs: [gate, publish]
     if: >-
       always()
       && github.event.action == 'labeled'

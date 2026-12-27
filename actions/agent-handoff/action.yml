@@ -1,0 +1,63 @@
+# Commits and files from a job that runs an agent, for a job that runs none.
+# The job with the agent holds no org App key; the job that publishes does.
+# `pack` runs in the first, `intake` in the second. (pr-review hands on one text
+# file and has no checkout, so it keeps its own.) What
+# intake refuses is in handoff.sh.
+#
+# Commits travel as a git bundle, not a patch: actions/push-round checks their
+# authors, merges and trailers, which a patch loses.
+name: Agent hand-off
+description: Pack an agent's commits and files as an artifact, or take them in as untrusted input.
+
+inputs:
+  command:  { description: 'pack | intake', required: true }
+  name:     { description: 'The artifact, and the ref the commits arrive under: refs/handoff/<name>', required: true }
+  base-sha: { description: 'The commit the work started from. The commits handed on are those on top of it', required: true }
+  dir:      { description: 'Where the files are. Empty: a hand-off of commits alone', default: '' }
+  files: { description: 'One `<file name> <max bytes>` per line. Nothing else in dir is handed on or taken in', default: '' }
+  checkout: { description: "intake: 'true' also checks the commits out, detached", default: 'false' }
+
+outputs:
+  commits: { description: 'How many commits are handed on or were taken in', value: '${{ steps.pack.outputs.commits || steps.intake.outputs.commits }}' }
+  refused: { description: 'intake: why the commits were refused; empty otherwise', value: '${{ steps.intake.outputs.refused }}' }
+
+runs:
+  using: composite
+  steps:
+    - id: pack
+      if: inputs.command == 'pack'
+      shell: bash
+      env:
+        NAME:     ${{ inputs.name }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        DIR:      ${{ inputs.dir }}
+        FILES:    ${{ inputs.files }}
+      run: '"$GITHUB_ACTION_PATH/handoff.sh" pack'
+
+    - if: inputs.command == 'pack'
+      uses: actions/upload-artifact@v7
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/handoff-${{ inputs.name }}
+        if-no-files-found: ignore
+        retention-days: 1
+        overwrite: true   # a re-run of the job uploads again
+
+    # No artifact reads as nothing handed on: the job ended before it packed.
+    - if: inputs.command == 'intake'
+      continue-on-error: true
+      uses: actions/download-artifact@v8
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ runner.temp }}/handoff-${{ inputs.name }}
+
+    - id: intake
+      if: inputs.command == 'intake'
+      shell: bash
+      env:
+        NAME:     ${{ inputs.name }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        DIR:      ${{ inputs.dir }}
+        FILES:    ${{ inputs.files }}
+        CHECKOUT: ${{ inputs.checkout }}
+      run: '"$GITHUB_ACTION_PATH/handoff.sh" intake'

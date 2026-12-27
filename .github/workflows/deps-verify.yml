@@ -177,7 +177,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO:     ${{ github.repository }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.69.6
         with:
           selector: '["self-hosted","Linux","light"]'
 
@@ -185,14 +185,14 @@ jobs:
       # step sees one shape and live labels. Forks, closed PRs and a run for a
       # commit the PR has since moved past stop here.
       - id: pr
-        uses: dodi-smart/.github/actions/pr-facts@v1
+        uses: dodi-smart/.github/actions/pr-facts@pinned/v1.69.6
 
       # `bots: only` is the inverse of every other agent workflow: this one runs
       # for Renovate and Dependabot and nothing else. It also absorbs the author
       # check every caller used to carry in its own `if:`, byte-identically.
       - id: gate
         if: steps.pr.outputs.found == 'true'
-        uses: dodi-smart/.github/actions/agent-gate@v1
+        uses: dodi-smart/.github/actions/agent-gate@pinned/v1.69.6
         with:
           labels:        ${{ steps.pr.outputs.labels }}
           number:        ${{ steps.pr.outputs.number }}
@@ -334,7 +334,7 @@ jobs:
       - id: previous
         if: steps.ci.outputs.ready == 'true'
         continue-on-error: true
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.69.6
         with:
           key:       deps-verify
           read:      'true'
@@ -345,7 +345,7 @@ jobs:
       # (a repo that builds in `verify`) the answer is always the agent.
       - id: judge
         if: steps.ci.outputs.ready == 'true'
-        uses: dodi-smart/.github/actions/deps-intent@v1
+        uses: dodi-smart/.github/actions/deps-intent@pinned/v1.69.6
         with:
           comment-file: ${{ runner.temp }}/deps-previous.md
           base-ref: ${{ steps.pr.outputs.base-ref }}
@@ -365,14 +365,14 @@ jobs:
       # pool cannot run Xcode), so light follows it.
       - id: pick-light
         if: steps.gate.outputs.proceed == 'true' && steps.ci.outputs.ready == 'true' && steps.judge.outputs.judge != 'skip'
-        uses: dodi-smart/.github/actions/pick-runner@v1
+        uses: dodi-smart/.github/actions/pick-runner@pinned/v1.69.6
         with:
           weight:             ${{ (inputs.runner-weight == 'apple' || inputs.runner-weight == 'hosted') && inputs.runner-weight || 'light' }}
           labels:             ${{ inputs.runner-labels }}
 
       - id: pick-heavy
         if: steps.gate.outputs.proceed == 'true' && steps.ci.outputs.ready == 'true' && steps.judge.outputs.judge != 'skip'
-        uses: dodi-smart/.github/actions/pick-runner@v1
+        uses: dodi-smart/.github/actions/pick-runner@pinned/v1.69.6
         with:
           weight:             ${{ inputs.runner-weight }}
           labels:             ${{ inputs.runner-labels }}
@@ -407,7 +407,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       REPO:     ${{ github.repository }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.69.6
         with:
           selector: ${{ needs.gate.outputs.runner }}
 
@@ -428,7 +428,7 @@ jobs:
       # hard-coded, never a caller input: a verification job that can see
       # yesterday's tree is not verifying.
       - id: setup
-        uses: dodi-smart/.github/actions/setup-stack@v1
+        uses: dodi-smart/.github/actions/setup-stack@pinned/v1.69.6
         with:
           stack:           ${{ needs.gate.outputs.stack }}
           isolate:         true
@@ -447,7 +447,7 @@ jobs:
 
       # For the prompt. publish reads them again for itself.
       - id: facts
-        uses: dodi-smart/.github/actions/deps-facts@v1
+        uses: dodi-smart/.github/actions/deps-facts@pinned/v1.69.6
         with:
           base-ref:  ${{ needs.gate.outputs.base-ref }}
           fix-email: ${{ env.FIX_EMAIL }}
@@ -501,7 +501,7 @@ jobs:
       - id: steps
         if: needs.gate.outputs.mode == 'own'
         continue-on-error: true
-        uses: dodi-smart/.github/actions/run-phases@v1
+        uses: dodi-smart/.github/actions/run-phases@pinned/v1.69.6
         with:
           env-file:       ${{ steps.setup.outputs.env-file }}
           build-env-file: ${{ steps.setup.outputs.build-env-file }}
@@ -546,7 +546,7 @@ jobs:
       # bot-initiated. Named explicitly rather than '*', from the gate's list,
       # plus the App that pushed this workflow's own fix round (the `actor` step).
       - id: agent
-        uses: dodi-smart/.github/actions/run-agent@v1
+        uses: dodi-smart/.github/actions/run-agent@pinned/v1.69.6
         with:
           oauth-token:        ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           agent-github-token: ${{ github.token }}
@@ -699,7 +699,7 @@ jobs:
       # and the three files the prompt names. Nothing else crosses.
       - id: pack
         if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
-        uses: dodi-smart/.github/actions/agent-handoff@v1
+        uses: dodi-smart/.github/actions/agent-handoff@pinned/v1.69.6
         with:
           command:  pack
           name:     deps-verify-round
@@ -711,7 +711,7 @@ jobs:
       # answer only makes publish refuse the round: push-round asks again.
       - id: relock
         if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
-        uses: dodi-smart/.github/actions/push-round/relock@v1
+        uses: dodi-smart/.github/actions/push-round/relock@pinned/v1.69.6
         with:
           ask:          'true'
           base-sha:     ${{ needs.gate.outputs.head-sha }}
@@ -734,7 +734,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.69.6
         with:
           selector: ${{ needs.gate.outputs.runner }}
 
@@ -760,7 +760,7 @@ jobs:
 
       # The toolchain of the PR's head, as in verify.
       - id: setup
-        uses: dodi-smart/.github/actions/setup-stack@v1
+        uses: dodi-smart/.github/actions/setup-stack@pinned/v1.69.6
         with:
           stack:           ${{ needs.gate.outputs.stack }}
           isolate:         true
@@ -773,7 +773,7 @@ jobs:
           rust-toolchain:  ${{ inputs.rust-toolchain }}
 
       - id: round
-        uses: dodi-smart/.github/actions/agent-handoff@v1
+        uses: dodi-smart/.github/actions/agent-handoff@pinned/v1.69.6
         with:
           command:  intake
           name:     deps-verify-round
@@ -783,7 +783,7 @@ jobs:
       # Commits publish will refuse too: nothing to relock.
       - id: relock
         if: steps.round.outputs.refused == ''
-        uses: dodi-smart/.github/actions/push-round/relock@v1
+        uses: dodi-smart/.github/actions/push-round/relock@pinned/v1.69.6
         with:
           base-sha:        ${{ needs.gate.outputs.head-sha }}
           author-name:     ${{ env.FIX_NAME }}
@@ -795,7 +795,7 @@ jobs:
           hold-gate-files: 'true'
 
       - if: steps.relock.outcome == 'success'
-        uses: dodi-smart/.github/actions/agent-handoff@v1
+        uses: dodi-smart/.github/actions/agent-handoff@pinned/v1.69.6
         with:
           command:  pack
           name:     deps-verify-relock
@@ -823,7 +823,7 @@ jobs:
       REPO:     ${{ github.repository }}
       PR:       ${{ needs.gate.outputs.number }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.69.6
         with:
           selector: light
 
@@ -849,7 +849,7 @@ jobs:
       # published, and the run stays green: a verdict on a PR that moved on
       # is noise, and the push for the new head is the next run's.
       - id: open
-        uses: dodi-smart/.github/actions/pr-facts@v1
+        uses: dodi-smart/.github/actions/pr-facts@pinned/v1.69.6
         with:
           number:       ${{ needs.gate.outputs.number }}
           expected-sha: ${{ needs.gate.outputs.head-sha }}
@@ -870,13 +870,13 @@ jobs:
       # both before anything of the agent's is on this checkout.
       - id: stack
         if: steps.open.outputs.found == 'true'
-        uses: dodi-smart/.github/actions/setup-stack/resolve@v1
+        uses: dodi-smart/.github/actions/setup-stack/resolve@pinned/v1.69.6
         with:
           stack: ${{ needs.gate.outputs.stack }}
 
       - id: facts
         if: steps.open.outputs.found == 'true'
-        uses: dodi-smart/.github/actions/deps-facts@v1
+        uses: dodi-smart/.github/actions/deps-facts@pinned/v1.69.6
         with:
           base-ref:  ${{ needs.gate.outputs.base-ref }}
           fix-email: ${{ env.FIX_EMAIL }}
@@ -895,7 +895,7 @@ jobs:
 
       - id: round
         if: steps.facts.outcome == 'success' && needs.gate.outputs.judge == 'agent'
-        uses: dodi-smart/.github/actions/agent-handoff@v1
+        uses: dodi-smart/.github/actions/agent-handoff@pinned/v1.69.6
         with:
           command:  intake
           name:     deps-verify-round
@@ -905,7 +905,7 @@ jobs:
           checkout: 'true'
 
       - if: steps.round.outcome == 'success' && needs.relock.result == 'success'
-        uses: dodi-smart/.github/actions/agent-handoff@v1
+        uses: dodi-smart/.github/actions/agent-handoff@pinned/v1.69.6
         with:
           command:  intake
           name:     deps-verify-relock
@@ -921,7 +921,7 @@ jobs:
       # else is refused, never rewritten.
       - id: push
         if: steps.round.outcome == 'success' && steps.round.outputs.refused == ''
-        uses: dodi-smart/.github/actions/push-round@v1
+        uses: dodi-smart/.github/actions/push-round@pinned/v1.69.6
         with:
           base-sha:       ${{ needs.gate.outputs.head-sha }}
           head-ref:       ${{ needs.gate.outputs.head-ref }}
@@ -954,7 +954,7 @@ jobs:
       # gets it created.
       - id: app-token
         if: ${{ !cancelled() && steps.open.outputs.found == 'true' }}
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.69.6
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -1089,7 +1089,7 @@ jobs:
       # rebases a long-lived PR repeatedly, and stacked verdict tables are how a
       # report stops being read.
       - if: ${{ !cancelled() && steps.verdict.outcome == 'success' }}
-        uses: dodi-smart/.github/actions/sticky-comment@v1
+        uses: dodi-smart/.github/actions/sticky-comment@pinned/v1.69.6
         with:
           key:       deps-verify
           number:    ${{ needs.gate.outputs.number }}
@@ -1140,7 +1140,7 @@ jobs:
       # so the run the label also starts here reads the new intent hash and
       # skips.
       - if: ${{ !cancelled() && steps.publish.outputs.label == 'fixed' }}
-        uses: dodi-smart/.github/actions/request-review@v1
+        uses: dodi-smart/.github/actions/request-review@pinned/v1.69.6
         with:
           sha:         ${{ needs.gate.outputs.head-sha }}
           number:      ${{ needs.gate.outputs.number }}
@@ -1169,11 +1169,11 @@ jobs:
     permissions:
       pull-requests: write   # to remove the request label, and nothing else
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.69.6
         with:
           selector: light
 
-      - uses: dodi-smart/.github/actions/release-request@v1
+      - uses: dodi-smart/.github/actions/release-request@pinned/v1.69.6
         with:
           owner:  deps-verify
           label:  agent:review

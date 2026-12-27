@@ -1,0 +1,38 @@
+# Stops a private name in this repo's own commit messages, pull request titles
+# and bodies before a merge copies it into the changelog and the release notes.
+# Not for callers. AGENTS.md has the rules and why; actions/private-names/check.sh
+# how a name matches.
+#
+# Its own workflow, not a step of Self test: a title or body can change with no
+# push, and an edit should not run all of Self test again.
+#
+# Never `pull_request_target`: it would hand the list to a fork's run, and anyone
+# could learn whether a name is on it by opening a pull request that says it.
+name: Private names
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited]
+
+# The newest text is the one that counts.
+concurrency:
+  group: private-names-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Private names
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The whole history, because the check reads base..head, without the old
+      # file contents, which it does not.
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, filter: 'blob:none', persist-credentials: false }
+      - name: No private name in the commits, title or body
+        env:
+          NAMES: ${{ secrets.PRIVATE_NAMES }}
+        run: ./actions/private-names/check.sh

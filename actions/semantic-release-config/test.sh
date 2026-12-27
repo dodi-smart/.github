@@ -37,7 +37,7 @@ node --input-type=module -e '
   const cfg = await import(req.resolve("@dodi-smart/semantic-release-config"));
   const pinned = req(root + "/semantic-release/package.json").dependencies;
   // Every plugin the package exports is an absolute path into the prefix, and
-  // the two pinned betas are the versions package.json names.
+  // the two exact pins are the versions package.json names.
   const entries = [...cfg.default.plugins, cfg.exec];
   for (const entry of entries) {
     const path = Array.isArray(entry) ? entry[0] : entry;

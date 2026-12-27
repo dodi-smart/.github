@@ -156,19 +156,17 @@ silently treated as `bump`, so every `docs:` and `chore:` commit lands in the
 release notes as an untitled bullet. Always write `effect`, never `hidden`,
 in any `types` override passed to `releaseNotes()`.
 
-## Why the two betas are pinned exact
+## Why two plugins are pinned exact
 
 `@semantic-release/commit-analyzer` and `@semantic-release/release-notes-generator`
-are pinned to exact prerelease versions, with no `^` or `~`. The stable
-release of `release-notes-generator` (14.x) cannot render a v10 preset. With
-preset 10.0 to 10.3 the notes come out as a bare header, no sections and no
-commits, and from 10.4 the preset refuses to render and the release fails.
-The exact pin gives Renovate, running in this repo, a specific version to
-offer the matching stable release from once one ships. A caret range would
-make that bump invisible. Renovate opens that upgrade here, someone merges
-it, and every consumer picks it up on its next release, the same way any
-other change to this package reaches them. Remove the pins, and the
-regression test that guards them, once both plugins are stable.
+are pinned to exact versions, with no `^` or `~`. `release-notes-generator` 14
+and older cannot render a v10 preset. With preset 10.0 to 10.3 the notes come
+out as a bare header, no sections and no commits, and from 10.4 the preset
+refuses to render and the release fails. An exact pin makes every bump a
+Renovate pull request in this repo, where the tests render real notes before
+anyone merges it. Every consumer picks it up on its next release, the same way
+any other change to this package reaches them. A test holds both to an exact
+version on 15 (notes) and 14 (commits) or newer.
 
 ## Running the tests
 

@@ -3,9 +3,8 @@
 // conventional-changelog-conventionalcommits v10 changed the preset
 // interface in two ways that silently break release notes:
 //
-//   1. @semantic-release/release-notes-generator 14 (stable) renders a v10
-//      preset as empty notes (header only). The 15.0.0-beta.2 pin fixes
-//      this; if the beta is ever swapped for the stable release, notes go
+//   1. @semantic-release/release-notes-generator 14 renders a v10 preset as
+//      empty notes (header only). 15 fixes this; on an older one the notes go
 //      silently blank.
 //   2. v10 replaced the type property `hidden: true` with
 //      `effect: "hidden"`. A stale `hidden: true` is treated as `bump`, so
@@ -283,21 +282,15 @@ test("git() and github() take overrides, so a composed config never needs plugin
   assert.equal(pluginName(github({ failComment: false })), "@semantic-release/github");
 });
 
-test("version discipline: the beta plugins stay pinned exact", () => {
-  // Renovate offers the matching stable release from an exact prerelease
-  // pin; a caret range would make that bump invisible and silently swap
-  // back in the release-notes-generator 14 regression this package exists
-  // to avoid. Remove this test once both plugins are on a stable release.
-  const exactRange = /^\d+\.\d+\.\d+-/;
-  assert.match(
-    pkg.dependencies["@semantic-release/release-notes-generator"],
-    exactRange,
-    "release-notes-generator must stay pinned to an exact beta version",
-  );
-  assert.match(
-    pkg.dependencies["@semantic-release/commit-analyzer"],
-    exactRange,
-    "commit-analyzer must stay pinned to an exact beta version",
-  );
+test("version discipline: the notes and commit plugins are pinned exact, on a major that renders the v10 preset", () => {
+  // release-notes-generator 14 and older render a v10 preset as empty notes,
+  // so neither a downgrade nor a range that could resolve to one may land
+  // here. Exact, so a bump is a pull request that runs the notes tests above.
+  const exact = /^(\d+)\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+  for (const [name, major] of [["release-notes-generator", 15], ["commit-analyzer", 14]]) {
+    const range = pkg.dependencies[`@semantic-release/${name}`];
+    assert.match(range, exact, `${name} must stay pinned to an exact version`);
+    assert.ok(Number(exact.exec(range)[1]) >= major, `${name} must stay on ${major} or newer, it is ${range}`);
+  }
   assert.match(pkg.dependencies["conventional-changelog-conventionalcommits"], /^\^10\./);
 });

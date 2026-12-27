@@ -23,7 +23,7 @@ jobs:
   judge:
     permissions:
       contents: read
-    uses: dodi-smart/.github/.github/workflows/judge.yml@v1
+    uses: dodi-smart/.github/.github/workflows/judge.yml@pinned/v1.69.2
     secrets:
       GH_APP_CLIENT_ID:   ${{ secrets.GH_APP_CLIENT_ID }}
       GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}

@@ -72,17 +72,17 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.69.2
         with:
           selector: light
 
       # Before any App token: on a public repo an event a stranger caused never
       # reaches the App key.
       - id: sender
-        uses: dodi-smart/.github/actions/sender-check@v1
+        uses: dodi-smart/.github/actions/sender-check@pinned/v1.69.2
 
       - if: steps.sender.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/judge-verdict@v1
+        uses: dodi-smart/.github/actions/judge-verdict@pinned/v1.69.2
         with:
           mode: ${{ github.event_name == 'schedule' && 'timeout' || (github.event_name == 'pull_request_review' && 'verdict' || 'pending') }}
           number: ${{ github.event.pull_request.number }}

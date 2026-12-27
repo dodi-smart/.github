@@ -24,6 +24,11 @@ on:
   pull_request:
     branches: [main, develop]
 
+# A new push cancels the checks of the one before it.
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   checks:
     uses: dodi-smart/.github/.github/workflows/pr-checks.yml@v1

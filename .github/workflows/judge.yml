@@ -23,7 +23,7 @@
 #   on:
 #     pull_request:        { types: [labeled, synchronize] }
 #     pull_request_review: { types: [submitted] }
-#     schedule:            [{ cron: '17,47 * * * *' }]
+#     schedule:            [{ cron: '17 * * * *' }]
 #   jobs:
 #     judge:
 #       uses: dodi-smart/.github/.github/workflows/judge.yml@v1

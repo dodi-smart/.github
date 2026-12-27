@@ -927,6 +927,9 @@ CAP=3 CEIL=48 nextf
 expect "next reads each issue's open blockers and skips a blocked one"  test "$(val action) $(val issue)" = 'dispatch 10'
 expect "and reads the issues with the org-wide token, the PRs with the repo's" \
   bash -c 'grep -qx "graphql-issues org-token" "$1" && grep -qx "graphql-prs repo-token" "$1"' _ "$WORK/api/.tokens"
+jq '.data.repository.issues.nodes = []' "$WORK/issues.bak" > "$WORK/api/graphql-issues"; rm -f "$WORK/api/.calls"
+CAP=3 CEIL=48 nextf
+expect "with nothing to dispatch the month's spend is not read"        test "$(val action) $(val spend) $(grep -c workflows "$WORK/api/.calls")" = 'hold  0'
 mv "$WORK/issues.bak" "$WORK/api/graphql-issues"
 CAP=3 CEIL=48 BUDGET_USD=10 nextf
 expect "next holds at the monthly budget"                              test "$(val action): $(val reason)" = 'hold: the agent spend has reached 10 USD of the 10 USD budget this month; 1 unpriced run is not in that sum'

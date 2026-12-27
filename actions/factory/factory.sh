@@ -802,7 +802,8 @@ pick() { emit "$(jq -c "$PICK_JQ")"; }
 #      ISSUES_TOKEN (for the issue read; it must see every repo a blocker is in)
 #
 # The month's spend is every `Agent run` notice in the repo since the 1st (UTC),
-# read last, since it is the costliest read.
+# read last and only when an issue would be dispatched, since it is the costliest
+# read and most runs find nothing to start.
 #
 # An agent PR is an open PR the App opened whose body says `Closes #n`, which
 # implement always writes. One waits for review while it is not a draft and no
@@ -865,14 +866,21 @@ next() {
           | tojson" 2>/dev/null) \
     || finish "could not read the open issues"
 
-  local spend
+  local facts spend decision
+  facts=$(jq -nc --arg q "$required" --argjson cap "$cap" --argjson c "$ceil" --argjson now "$now" \
+     --argjson b "$budget" --argjson prs "$prs" --argjson issues "$(jq -sc . <<<"$issues")" \
+     '{required: $q, cap: $cap, ceiling_h: $c, now: $now, budget: $b, spend: {usd: 0, note: ""}, prs: $prs, issues: $issues}')
+  # Decided as if nothing was spent: a hold then is a hold whatever the month cost.
+  decision=$(jq -c "$PICK_JQ" <<<"$facts")
+  if [ "$(jq -r .action <<<"$decision")" != dispatch ]; then
+    emit "$(jq -c '.spend = ""' <<<"$decision")"
+    return
+  fi
+
   spend=$(notices "$(jq -nr --argjson n "$now" '$n | strftime("%Y-%m-01")')" 2>/dev/null | tally true) \
     || finish "could not read this month's agent spend"
 
-  jq -nc --arg q "$required" --argjson cap "$cap" --argjson c "$ceil" --argjson now "$now" \
-     --argjson b "$budget" --argjson s "$spend" \
-     --argjson prs "$prs" --argjson issues "$(jq -sc . <<<"$issues")" \
-     '{required: $q, cap: $cap, ceiling_h: $c, now: $now, budget: $b, spend: $s, prs: $prs, issues: $issues}' | pick
+  jq -c --argjson s "$spend" '.spend = $s' <<<"$facts" | pick
 }
 
 # ---------------------------------------------------------------------------

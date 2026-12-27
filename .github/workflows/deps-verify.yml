@@ -738,19 +738,16 @@ jobs:
         with:
           selector: ${{ needs.gate.outputs.runner }}
 
-      # As in publish, whose comment says why. Only the checkout gets the empty
-      # home: the lock command needs the one its toolchain lives in, and
-      # agent-handoff drops git's settings before it runs.
+      # Only the checkout gets the empty home: the lock command needs the one its
+      # toolchain lives in, and agent-handoff drops git's settings before it runs.
       - id: fresh
-        run: |
-          set -euo pipefail
-          rm -rf "${GITHUB_WORKSPACE:?}/.git"
-          mkdir -p "$RUNNER_TEMP/home"
-          printf '[safe]\n\tdirectory = *\n' > "$RUNNER_TEMP/home/.gitconfig"
+        uses: dodi-smart/.github/actions/fresh-git@v1
+        with:
+          whole-job: 'false'
 
       - uses: actions/checkout@v7
         env:
-          HOME: ${{ runner.temp }}/home
+          HOME: ${{ steps.fresh.outputs.home }}
           GIT_CONFIG_NOSYSTEM: '1'
         with:
           ref: ${{ needs.gate.outputs.head-sha }}
@@ -827,22 +824,8 @@ jobs:
         with:
           selector: light
 
-      # A self-hosted runner keeps its workspace and its home between jobs, and
-      # the agent's job may have been the last one here. Git reads hooks and
-      # settings from both, and a clone an earlier job made without file contents
-      # stays one. So nothing below starts from either: the checkout makes a new
-      # .git, and git's settings come from a new home, whose one line lets git
-      # read a workspace another user owns (a mounted one). First, and with no
-      # `if:`, so when it fails nothing after it runs.
-      - id: fresh
-        # Two fixed values under RUNNER_TEMP, never workflow input.
-        # arbitre ignore=github-env
-        run: |
-          set -euo pipefail
-          rm -rf "${GITHUB_WORKSPACE:?}/.git"
-          mkdir -p "$RUNNER_TEMP/home"
-          printf '[safe]\n\tdirectory = *\n' > "$RUNNER_TEMP/home/.gitconfig"
-          { echo "HOME=$RUNNER_TEMP/home"; echo "GIT_CONFIG_NOSYSTEM=1"; } >> "$GITHUB_ENV"
+      # The agent's job may have been the last one on this runner.
+      - uses: dodi-smart/.github/actions/fresh-git@v1
 
       # Still the same open PR at the head verify worked on. A PR merged,
       # closed or pushed to while verify ran gets nothing pushed or

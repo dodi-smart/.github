@@ -1,0 +1,30 @@
+# A job that starts from nothing an earlier job left git on this runner.
+#
+# A self-hosted runner keeps its workspace and its home between jobs, and an
+# agent's job may have been the last one here. Git reads hooks and settings from
+# both, and a clone an earlier job made without file contents stays one. So the
+# workspace's .git goes, for the checkout after this to make a new one, and
+# `home` is an empty home whose one setting lets git read a workspace another
+# user owns (a mounted one).
+#
+# Run it right after runner-report and with no `if:`, so when it fails nothing
+# after it runs.
+name: Fresh git
+description: Drop the workspace's .git and make an empty home for git, before a job that must not trust the runner's last one checks out.
+
+inputs:
+  whole-job:
+    description: "'false' leaves the job its own home, for a job that needs the toolchain in it. Give the checkout step the home as HOME, with GIT_CONFIG_NOSYSTEM: '1'"
+    default: 'true'
+
+outputs:
+  home: { description: 'The empty home', value: '${{ steps.fresh.outputs.home }}' }
+
+runs:
+  using: composite
+  steps:
+    - id: fresh
+      shell: bash
+      env:
+        WHOLE_JOB: ${{ inputs.whole-job }}
+      run: '"$GITHUB_ACTION_PATH/fresh.sh"'

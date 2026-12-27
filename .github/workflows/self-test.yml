@@ -355,16 +355,13 @@ jobs:
               bad.append('pr-iterate must relay a fix decided on a status event')
           if 'route.outputs.action' not in str((gate.get('outputs') or {}).get('action', '')):
               bad.append('pr-iterate gate must publish the routed action, not the raw decision')
-          pushes = {'issue-implement.yml': 'actions/factory@', 'pr-iterate.yml': 'actions/push-round@'}
-          for f, job in (('issue-implement.yml', 'implement'), ('pr-iterate.yml', 'fix')):
+          for f, job in (('deps-verify.yml', 'verify'), ('issue-implement.yml', 'implement'), ('pr-iterate.yml', 'fix')):
               j = yaml.safe_load(open('.github/workflows/' + f))['jobs'][job]
               if (j.get('permissions') or {}).get('contents') != 'read':
                   bad.append('%s %s: the agent job holds contents write; pushes go through the factory step' % (f, job))
               co = [s for s in j['steps'] if 'actions/checkout@' in str(s.get('uses', ''))][0]
               if not checkout_ok(co):
                   bad.append('%s %s: checkout persists credentials beside the agent' % (f, job))
-              if not any(s.get('id') == 'push' and pushes[f] in str(s.get('uses', '')) for s in j['steps']):
-                  bad.append('%s %s: no guarded push step (%s)' % (f, job, pushes[f]))
               agent = [s for s in j['steps'] if 'run-agent@' in str(s.get('uses', ''))][0]
               if (agent.get('with') or {}).get('track-progress') == 'true':
                   bad.append('%s %s: track-progress forces tag mode, which pushes its own branch' % (f, job))
@@ -375,8 +372,8 @@ jobs:
           if not hold or 'needs.gate.outputs.issue' not in str((hold[0].get('with') or {}).get('issue', '')):
               bad.append('pr-iterate fix: the holdout step must pass the PR issue')
           fixpush = [s for s in yaml.safe_load(open('.github/workflows/pr-iterate.yml'))['jobs']['fix']['steps'] if s.get('id') == 'push']
-          if not fixpush or "steps.holdout.outcome == 'success'" not in str(fixpush[0].get('if', '')):
-              bad.append('pr-iterate fix: the push step must not run without the holdout list')
+          if not fixpush or 'actions/push-round@' not in fixpush[0].get('uses', '') or "steps.holdout.outcome == 'success'" not in str(fixpush[0].get('if', '')):
+              bad.append('pr-iterate fix: the push step must be push-round and not run without the holdout list')
           # Round 0 and every push-round round pass the test-weakening guard, and
           # no caller can switch it off: a guard an input disables is advice.
           for f, needle in (('actions/push-round/round.sh', '"$HERE/guard.sh"'),
@@ -794,7 +791,6 @@ jobs:
           EXPR = re.compile(re.escape(D.strip()) + r'(.*?)\}\}', re.S)
           PENDING = {
               'issue-triage.yml/triage':     'not yet split: the blocker mint follows the agent',
-              'issue-implement.yml/implement': 'not yet split: the push follows the agent',
               'pr-iterate.yml/fix':          'not yet split: the push and the hand-off follow the agent',
               'pr-evidence.yml/guide':       'not yet split: the guide is published with the App after the agent',
               'pr-quiz.yml/generate':        'not yet split: the quiz is published with the App after the agent',
@@ -1958,7 +1954,7 @@ jobs:
           import glob, os, re, sys
           from lib import load, uses, conjuncts
           ELSEWHERE = {
-              'issue-implement.yml': "clears in the gate's check step on every stop, and its gate if: never skips the labelled request",
+              'issue-implement.yml': "clears in the gate's check step on every stop, in the last always() step of publish, and in a job that runs when publish did not succeed",
               'issue-decompose.yml': 'clears in an always() step of its only job',
               'staging-on-label.yml': 'clears in an always() step of its only job',
               'issue-triage.yml':    'not yet: a refused triage request keeps its label',
@@ -2190,12 +2186,84 @@ jobs:
           print('deps-verify never waits, and takes heavy only when there is something to build')
           "
 
-      # deps-verify may push fix commits, so where the push happens is the
-      # guard. The agent's job hands its work on and pushes nothing; the lock
-      # command runs in a job with no secret; publish, which holds the App key,
-      # runs no agent, no toolchain and none of the commands a caller or a stack
-      # names. The agent's prompt must still say it does not push, merge or approve.
-      - name: deps-verify pushes and labels only from publish, which runs nothing from the pull request
+      # Where an agent's commits are pushed is the guard. Its own job hands them on
+      # and pushes nothing; publish, which holds the App key, runs no agent and none
+      # of the commands a caller or a stack names. AGENTS.md has why.
+      - name: What an agent committed is pushed only by a publish job that runs nothing of it
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, os, sys
+          from lib import checkout_ok, conjuncts, load, uses
+          bad = []
+          ACT = 'dodi-smart/.github/actions/'
+          def act(s):
+              return uses(s).split('@')[0].removeprefix(ACT)
+          # Per workflow: the agent's job, the action that checks and pushes a
+          # round, and what publish may call beside the common ones. A new name
+          # here is a decision, not a detail.
+          COMMON = {'runner-report', 'fresh-git', 'agent-handoff', 'app-token', 'actions/checkout'}
+          SPLIT = {
+              'deps-verify.yml':     ('verify', 'push-round', {'pr-facts', 'setup-stack/resolve', 'deps-facts', 'sticky-comment', 'request-review'}),
+              'issue-implement.yml': ('implement', 'factory', {'clear-request-label'}),
+          }
+          for path in glob.glob('.github/workflows/*.yml'):
+              if 'actions/agent-handoff@' in open(path).read() and os.path.basename(path) not in {*SPLIT, 'self-test.yml'}:
+                  bad.append(path + ' hands an agent\'s work on and is not in SPLIT')
+          for f, (agent_job, pusher, extra) in SPLIT.items():
+              jobs = load('.github/workflows/' + f)['jobs']
+              pub = jobs['publish']['steps']
+              def is_push(s):
+                  return act(s) == pusher and (pusher != 'factory' or s['with']['command'] == 'push')
+              for jn, job in jobs.items():
+                  for s in job['steps']:
+                      where = '%s %s/%s' % (f, jn, s.get('id') or s.get('name') or uses(s) or '?')
+                      if 'git push' in str(s.get('run', '')):
+                          bad.append(where + ': git push in a run step; %s pushes' % pusher)
+                      if is_push(s) and jn != 'publish':
+                          bad.append(where + ': pushes; only publish may')
+                      if act(s) == 'run-agent' and jn != agent_job:
+                          bad.append(where + ': runs an agent; only %s may' % agent_job)
+                      if 'download-artifact@' in uses(s):
+                          bad.append(where + ': reads an artifact past actions/agent-handoff')
+              unlisted = {act(s) for s in pub if uses(s)} - COMMON - extra - {pusher}
+              if unlisted:
+                  bad.append('%s publish calls %s, which is not on its list' % (f, sorted(unlisted)))
+              for s in pub:
+                  if 'inputs.' in str(s) or 'env-file' in str(s):
+                      bad.append('%s publish reads a caller input or an env file (%s); it runs no command of theirs' % (f, s.get('id') or uses(s)))
+              if conjuncts(jobs['publish'].get('if')) != ['!cancelled()', "needs.gate.outputs.proceed == 'true'"]:
+                  bad.append(f + ' publish must run whenever the gate proceeded, or an agent job that died posts nothing')
+              # Nothing an earlier job left on the runner, before any step that reads it.
+              if act(pub[1]) != 'fresh-git' or 'if' in pub[1] or 'with' in pub[1]:
+                  bad.append(f + ' publish must run fresh-git for the whole job right after runner-report, on no condition')
+              if not all(checkout_ok(s) and '-sha }}' in str(s['with'].get('ref')) and 'needs.gate.' in s['with']['ref']
+                         for s in pub if 'actions/checkout@' in uses(s)):
+                  bad.append(f + " publish must check out the gate's commit and keep no credentials")
+              # Everything of the agent's enters through intake, before the push
+              # and before any step mints a token.
+              at = lambda ok: [i for i, s in enumerate(pub) if ok(s)]
+              intake, push = at(lambda s: act(s) == 'agent-handoff'), at(is_push)
+              mint = at(lambda s: act(s) == 'app-token')
+              if len(push) != 1 or pub[push[0]].get('id') != 'push':
+                  bad.append(f + ' publish must push in exactly one step, with id push')
+                  continue
+              p = pub[push[0]]
+              if any(pub[i]['with']['command'] != 'intake' for i in intake) or not intake \
+                      or not max(intake) < min(push + mint):
+                  bad.append(f + ' publish must take the hand-off in before it pushes or mints a token')
+              if not {"steps.round.outcome == 'success'", "steps.round.outputs.refused == ''"} <= set(conjuncts(p.get('if'))):
+                  bad.append(f + ': a hand-off that was refused or not read must not reach the push')
+              if 'needs.%s.outputs' % agent_job in str(p['with']):
+                  bad.append("%s: the push takes an output of the agent's job; take it from the gate" % f)
+          if bad:
+              sys.exit('::error::' + '; '.join(bad))
+          print('%d workflows push from publish alone, which runs nothing of the agent' % len(SPLIT))
+          PY
+
+      # The lock command runs the pull request's own code, so in a job with no
+      # secret. The agent's prompt must still say it does not push, merge or approve.
+      - name: deps-verify relocks without a secret and labels only from publish
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -2208,52 +2276,23 @@ jobs:
               return [s for s in jobs[job]['steps'] if uses(s).split('@')[0] == ACT + name]
           for jn, job in jobs.items():
               for s in job['steps']:
-                  run, sid = str(s.get('run', '')), s.get('id', s.get('name', uses(s) or '?'))
-                  if 'git push' in run:
-                      bad.append('git push in a run step (%s/%s); push-round pushes' % (jn, sid))
-                  if '/labels' in run and (jn, sid) != ('publish', 'publish'):
-                      bad.append('labels written outside publish (%s/%s)' % (jn, sid))
-              if jn != 'publish' and calls(jn, 'push-round'):
-                  bad.append('%s calls push-round; only publish may' % jn)
-              if jn != 'verify' and calls(jn, 'run-agent'):
-                  bad.append('%s runs an agent; only verify may' % jn)
-          # What publish may call: a new step there is a decision, not a detail.
-          MAY = {ACT + n for n in ('runner-report', 'pr-facts', 'setup-stack/resolve', 'deps-facts', 'agent-handoff',
-                                   'push-round', 'app-token', 'sticky-comment', 'request-review')} | {'actions/checkout'}
-          got = {uses(s).split('@')[0] for s in jobs['publish']['steps'] if uses(s)}
-          if got - MAY:
-              bad.append('publish calls %s, which is not on its list' % sorted(got - MAY))
-          for s in jobs['publish']['steps']:
-              if 'inputs.' in str(s) or 'env-file' in str(s):
-                  bad.append('publish reads a caller input or an env file (%s); it runs no command of theirs' % (s.get('id') or uses(s)))
+                  if '/labels' in str(s.get('run', '')) and (jn, s.get('id')) != ('publish', 'publish'):
+                      bad.append('labels written outside publish (%s/%s)' % (jn, s.get('id', s.get('name', '?'))))
           relock = jobs['relock']
           if 'secrets.' in str(relock) or relock['permissions'] != {'contents': 'read'} or len(calls('relock', 'push-round/relock')) != 1:
               bad.append('relock must hold no secret, only contents: read, and call push-round/relock once')
           if any(s['with'].get('ask') != 'true' for j in jobs if j != 'relock' for s in calls(j, 'push-round/relock')):
               bad.append('the lock command runs in the relock job only; another job may just ask whether it is needed')
-          # Nothing an earlier job left on the runner: no .git and a new home for
-          # git, before any step that reads either. In relock for the checkout only.
-          for jn in ('relock', 'publish'):
-              fresh, run = jobs[jn]['steps'][1], str(jobs[jn]['steps'][1].get('run'))
-              if fresh.get('id') != 'fresh' or 'if' in fresh or 'rm -rf "${GITHUB_WORKSPACE:?}/.git"' not in run or 'directory = *' not in run:
-                  bad.append('%s must drop the workspace .git and make a new home right after runner-report, on no condition' % jn)
-          if 'echo "HOME=$RUNNER_TEMP/home"' not in str(jobs['publish']['steps'][1].get('run')):
-              bad.append('publish must run every later step in the new home')
-          # Matched by its end: Actions would expand a whole expression written here.
+          # The checkout alone gets the new home: the lock command needs the real one.
+          fresh = relock['steps'][1]
           homes = [str((s.get('env') or {}).get('HOME')) for s in relock['steps'] if 'actions/checkout@' in uses(s)]
-          if len(homes) != 1 or not homes[0].endswith(' runner.temp }}/home'):
-              bad.append('relock must check out in the new home')
-          # Everything of the agent's enters through intake, before the push.
+          if fresh not in calls('relock', 'fresh-git') or 'if' in fresh or fresh['with'] != {'whole-job': 'false'} \
+                  or len(homes) != 1 or not homes[0].endswith(' steps.%s.outputs.home }}' % fresh.get('id')):
+              bad.append('relock must run fresh-git right after runner-report, on no condition, and check out in its home')
           ids = [s.get('id') for s in jobs['publish']['steps']]
-          intake = [i for i, s in enumerate(jobs['publish']['steps']) if s in calls('publish', 'agent-handoff')]
-          if any(s['with']['command'] != 'intake' for s in calls('publish', 'agent-handoff')) or not intake \
-                  or not ids.index('facts') < min(intake) <= max(intake) < ids.index('push') < ids.index('app-token'):
-              bad.append('publish must read its facts, take the hand-off in, push, and only then mint a token')
-          if any('download-artifact@' in uses(s) for j in jobs.values() for s in j['steps']):
-              bad.append('an artifact is read past actions/agent-handoff')
+          if not ids.index('facts') < ids.index('round'):
+              bad.append('publish must read its facts before the hand-off is on the checkout')
           push = calls('publish', 'push-round')[0]
-          if 'steps.round.outputs.refused == \'\'' not in str(push.get('if')):
-              bad.append('a refused hand-off must not reach push-round')
           if push['with'].get('lock') and not push['with'].get('relock-ref'):
               bad.append('push-round needs relock-ref beside lock')
           agent = calls('verify', 'run-agent')
@@ -2270,7 +2309,7 @@ jobs:
               bad.append('FIX_EMAIL %s is not in default.json gitIgnoredAuthors' % email)
           if bad:
               sys.exit('::error::' + '; '.join(bad))
-          print('deps-verify pushes and labels from publish alone, which runs nothing from the pull request')
+          print('deps-verify relocks without a secret and labels only from publish')
           PY
 
       # pick-runner.yml is a thin wrapper around actions/pick-runner now. Every

@@ -14,10 +14,11 @@
 # `Agent mode` decides who may trigger it. This workflow is what enforces it.
 #
 # THE AGENT NEVER PUSHES, OPENS, READIES OR MERGES. It writes code, tests and
-# local commits. The steps after it push one round commit to a conventional
-# branch and open a DRAFT pull request. When the issue's fields put it on the
-# `ready` or `merge` tier (actions/factory), the PR also gets `agent:iterate`,
-# and `pr-iterate.yml` takes it from there.
+# local commits, in a job (`implement`) that holds no org App key. `publish`, a
+# job with the key and no agent, takes them in as untrusted, pushes one round
+# commit to a conventional branch and opens a DRAFT pull request. When the
+# issue's fields put it on the `ready` or `merge` tier (actions/factory), the PR
+# also gets `agent:iterate`, and `pr-iterate.yml` takes it from there.
 name: Issue Implement
 
 on:
@@ -56,6 +57,11 @@ concurrency:
 # Every job grants its own, so one added later starts with nothing.
 permissions: {}
 
+env:
+  # What crosses from implement to publish beside the commits, with a size each.
+  # A PR body over GitHub's 65536 characters is refused there anyway.
+  HANDOFF_FILES: pr.json 262144
+
 jobs:
   # The picker runs INSIDE this job, after the last step that can still say
   # no, so it never runs for an event that will not proceed.
@@ -85,6 +91,8 @@ jobs:
       priority: ${{ steps.fields.outputs.priority }}
       severity: ${{ steps.fields.outputs.severity }}
       branch:  ${{ steps.branch.outputs.branch }}
+      base-ref: ${{ steps.base.outputs.ref }}
+      base-sha: ${{ steps.base.outputs.sha }}
       app-bot: ${{ steps.check.outputs.proceed == 'true' && github.event.sender.type == 'Bot' && steps.app.outputs.login || '' }}
     steps:
       - uses: dodi-smart/.github/actions/runner-report@v1
@@ -223,6 +231,19 @@ jobs:
             ${{ github.event.issue.number }}
             ${{ github.event.issue.title }}
 
+      # The commit the work starts from, once for both jobs below: publish
+      # checks and pushes against it, so it cannot come from the agent's job.
+      - id: base
+        if: steps.check.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO:     ${{ github.repository }}
+          BASE_REF: ${{ inputs.base-branch || github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "/repos/$REPO/git/ref/heads/$BASE_REF" --jq .object.sha)
+          { echo "ref=$BASE_REF"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+
       # Only when the run above is still proceeding: an unplanned issue or a
       # refused actor picks no runner.
       - id: pick
@@ -232,21 +253,16 @@ jobs:
           weight:             ${{ inputs.runner-weight }}
           labels:             ${{ inputs.runner-labels }}
 
+  # Runs the agent. It holds no org App key and no id-token: the agent works
+  # with this job's own GITHUB_TOKEN, and hands on its commits and one file.
   implement:
     needs: [gate]
     if: needs.gate.outputs.proceed == 'true'
     runs-on: ${{ fromJson(needs.gate.outputs.runner) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
-      contents: read           # the push and the PR use the App token
-      issues: write            # to report back and clear the request label
-      id-token: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REPO:     ${{ github.repository }}
-      NUM:      ${{ github.event.issue.number }}
-      BRANCH:   ${{ needs.gate.outputs.branch }}
-      TIER:     ${{ needs.gate.outputs.tier }}
+      contents: read
+      issues: write            # the agent says on the issue when the plan is wrong
     steps:
       - uses: dodi-smart/.github/actions/runner-report@v1
         with:
@@ -254,16 +270,15 @@ jobs:
 
       # No credentials persist. The agent runs the repo's install and test
       # scripts here, and a token they could read is a token they could push
-      # with. The push token is minted after the agent, for one step.
+      # with.
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          ref: ${{ inputs.base-branch }}
+          ref: ${{ needs.gate.outputs.base-sha }}
           persist-credentials: false
 
-      - id: facts
-        env:
-          BASE_REF: ${{ inputs.base-branch || github.event.repository.default_branch }}
+      - env:
+          BRANCH: ${{ needs.gate.outputs.branch }}
         run: |
           set -euo pipefail
           git switch -q -c "$BRANCH"
@@ -271,23 +286,15 @@ jobs:
           # its commits start as it. The push step rewrites the round as it too.
           git config user.name 'claude[bot]'
           git config user.email '41898282+claude[bot]@users.noreply.github.com'
-          OUT="$RUNNER_TEMP/factory"
-          echo "OUT=$OUT" >> "$GITHUB_ENV"
-          # The agent writes only under run-agent's output-dir; see its header.
-          echo "PR_REPORT=$RUNNER_TEMP/agent-out/pr.json" >> "$GITHUB_ENV"
-          mkdir -p "$OUT"
-          {
-            echo "base-sha=$(git rev-parse HEAD)"
-            echo "base-ref=$BASE_REF"
-          } >> "$GITHUB_OUTPUT"
 
       # Agent mode, never tag mode: tag mode creates its own branch, pushes,
-      # and posts a "Create PR" link. Here the agent only commits; the steps
-      # below push and open the PR.
+      # and posts a "Create PR" link. Here the agent only commits; publish
+      # pushes and opens the PR.
       - id: agent
         uses: dodi-smart/.github/actions/run-agent@v1
         with:
           oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          agent-github-token: ${{ github.token }}
           stage:    implement
           effort:   ${{ needs.gate.outputs.effort }}
           priority: ${{ needs.gate.outputs.priority }}
@@ -305,7 +312,7 @@ jobs:
           allowed-bots: ${{ needs.gate.outputs.app-bot }}
           allowed-tools: 'Bash "Bash(gh:*)" Read Write Edit Grep Glob'
           # run-agent guarantees this file on every path, with `why` when the
-          # agent left none, so the steps below read one file.
+          # agent left none, so publish reads one file.
           report-file:     ${{ runner.temp }}/agent-out/pr.json
           report-valid:    '(.title | type == "string" and length > 0) and (.body | type == "string" and length > 0)'
           report-fallback: '{"title": "", "body": ""}'
@@ -379,7 +386,66 @@ jobs:
             Do not change labels or `Triage state`. The steps after you do
             what is needed.
 
-      # Minted after the agent, so no repo script ever ran beside it.
+      # What the agent left: its commits as a bundle, and the one file the
+      # prompt names. Nothing else crosses.
+      - if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
+        uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:  pack
+          name:     issue-implement-round
+          base-sha: ${{ needs.gate.outputs.base-sha }}
+          dir:      ${{ runner.temp }}/agent-out
+          files:    ${{ env.HANDOFF_FILES }}
+
+  # Pushes the round, opens the draft PR and reports on the issue. This job holds
+  # the org App key, so it runs no agent and nothing from the checkout: it reads
+  # it and never executes it. What implement hands over is untrusted. The base
+  # commit, the branch and the tier come from the gate.
+  #
+  # It runs whenever the gate proceeded, so an implement job that died on the way
+  # (a lost runner, its timeout) still ends in a comment and `Blocked`.
+  # `cancelled()` is the whole run, which was a person's choice.
+  publish:
+    needs: [gate, implement]
+    if: ${{ !cancelled() && needs.gate.outputs.proceed == 'true' }}
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 20
+    permissions:
+      contents: read           # the push and the PR use the App token
+      issues: write            # to report back
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO:     ${{ github.repository }}
+      NUM:      ${{ github.event.issue.number }}
+      BRANCH:   ${{ needs.gate.outputs.branch }}
+      TIER:     ${{ needs.gate.outputs.tier }}
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+
+      # The agent's job may have been the last one on this runner.
+      - uses: dodi-smart/.github/actions/fresh-git@v1
+
+      # Every file's content is fetched here: the guard compares versions of a
+      # file, and no credentials persist to fetch one later.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.gate.outputs.base-sha }}
+          persist-credentials: false
+
+      - id: round
+        uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:  intake
+          name:     issue-implement-round
+          base-sha: ${{ needs.gate.outputs.base-sha }}
+          dir:      ${{ runner.temp }}/agent-out
+          files:    ${{ env.HANDOFF_FILES }}
+          checkout: 'true'
+
+      # Minted after the agent's work is in and checked for shape.
       # Not narrowed with permission-*: the push must satisfy the org rulesets the App bypasses.
       - id: app-token
         if: ${{ !cancelled() }}
@@ -390,6 +456,8 @@ jobs:
 
       - id: subject
         if: ${{ !cancelled() }}
+        env:
+          PR_REPORT: ${{ runner.temp }}/agent-out/pr.json
         run: |
           set -euo pipefail
           subject=$(jq -r '.title // ""' "$PR_REPORT" 2>/dev/null | head -n 1 | tr -d '\r' || true)
@@ -398,16 +466,16 @@ jobs:
       # Only this step pushes, as round 0, one commit, to a branch that must
       # not exist yet. See actions/factory/factory.sh for every refusal.
       - id: push
-        if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
+        if: steps.round.outcome == 'success' && steps.round.outputs.refused == ''
         uses: dodi-smart/.github/actions/factory@v1
         with:
           command:   push
           issue:     ${{ github.event.issue.number }}
-          base-sha:  ${{ steps.facts.outputs.base-sha }}
+          base-sha:  ${{ needs.gate.outputs.base-sha }}
           head-ref:  ${{ needs.gate.outputs.branch }}
           subject:   ${{ steps.subject.outputs.subject }}
           # The agent may set its own identity; round 0 is rewritten as
-          # claude[bot] either way, and only this job's agent committed here.
+          # claude[bot] either way, and only implement's agent committed here.
           agent-emails: claude@anthropic.com
           app-token: ${{ steps.app-token.outputs.token }}
 
@@ -418,8 +486,9 @@ jobs:
         if: ${{ !cancelled() && steps.push.outputs.pushed == 'true' }}
         env:
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
-          BASE_REF:  ${{ steps.facts.outputs.base-ref }}
+          BASE_REF:  ${{ needs.gate.outputs.base-ref }}
           SHA:       ${{ steps.push.outputs.sha }}
+          PR_REPORT: ${{ runner.temp }}/agent-out/pr.json
         run: |
           set -euo pipefail
           title=$(git log -1 --format=%s "$SHA")
@@ -434,13 +503,13 @@ jobs:
             esac
             echo
             echo "Closes #$NUM"
-          } > "$OUT/pr.md"
+          } > "$RUNNER_TEMP/pr.md"
           labels=()
           [ "$TIER" = merge ] || [ "$TIER" = ready ] && labels=(--label agent:iterate)
           GH_TOKEN="$APP_TOKEN" gh label create agent:iterate --repo "$REPO" --color 5319e7 \
             --description "Agent fix loop: fix red checks and review findings, then hand on" >/dev/null 2>&1 || true
           url=$(GH_TOKEN="$APP_TOKEN" gh pr create --repo "$REPO" --draft --base "$BASE_REF" --head "$BRANCH" \
-                  --title "$title" --body-file "$OUT/pr.md" "${labels[@]}")
+                  --title "$title" --body-file "$RUNNER_TEMP/pr.md" "${labels[@]}")
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "::notice title=Draft PR opened::$url (tier $TIER)"
 
@@ -454,14 +523,16 @@ jobs:
           triage-state: Blocked
           token:        ${{ steps.app-token.outputs.token }}
 
-      # Report on the issue, then clear the request label, on every path.
-      - if: ${{ always() }}
+      # Report on the issue, on every path but a cancel that opened no PR.
+      - if: ${{ !cancelled() || steps.open.outputs.url != '' }}
         env:
           URL:     ${{ steps.open.outputs.url }}
-          REFUSED: ${{ steps.push.outputs.refused }}
+          REFUSED: ${{ steps.push.outputs.refused || steps.round.outputs.refused }}
           # The refusal's metadata-only marker (push-round's record): a refused
           # round 0 has no PR, so it is kept on the issue.
           RECORD:  ${{ steps.push.outputs.record }}
+          RECEIVED:  ${{ steps.round.outputs.received }}
+          AGENT_JOB: ${{ needs.implement.result }}
           # Posted by the org App, the one login a record is trusted from.
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
           RUN:     ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -476,11 +547,34 @@ jobs:
             body="**Implementation was not pushed.** $why. [Run log]($RUN)."
             [ -z "$APP_TOKEN" ] || [ -z "$RECORD" ] || body="$body"$'\n\n'"$RECORD"
             GH_TOKEN="${APP_TOKEN:-$GH_TOKEN}" gh issue comment "$NUM" --repo "$REPO" --body "$body" || true
+          elif [ "$RECEIVED" != true ] || [ -z "$REFUSED" ]; then
+            # Not a refusal: the agent's job died, or a step above failed.
+            gh issue comment "$NUM" --repo "$REPO" \
+              --body "**Implementation did not finish.** No pull request was opened (the agent's job: \`${AGENT_JOB:-unknown}\`). [Run log]($RUN)." || true
           fi
 
-      - name: Clear the request label
-        if: ${{ always() }}
+      # Last: until the PR is open, the label holds the dispatcher's WIP slot.
+      - if: ${{ always() }}
         uses: dodi-smart/.github/actions/clear-request-label@v1
+        with:
+          number: ${{ github.event.issue.number }}
+          label:  agent:implement
+
+  # Clears the label when publish did not get to: the run was cancelled, or
+  # publish was lost. The gate clears it on every stop of its own.
+  release:
+    needs: [gate, publish]
+    if: ${{ always() && needs.gate.outputs.proceed == 'true' && needs.publish.result != 'success' }}
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 5
+    permissions:
+      issues: write            # to remove the request label, and nothing else
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+
+      - uses: dodi-smart/.github/actions/clear-request-label@v1
         with:
           number: ${{ github.event.issue.number }}
           label:  agent:implement

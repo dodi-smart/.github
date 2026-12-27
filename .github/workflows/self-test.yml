@@ -2239,7 +2239,9 @@ jobs:
                   bad.append('%s must drop the workspace .git and make a new home right after runner-report, on no condition' % jn)
           if 'echo "HOME=$RUNNER_TEMP/home"' not in str(jobs['publish']['steps'][1].get('run')):
               bad.append('publish must run every later step in the new home')
-          if [(s.get('env') or {}).get('HOME') for s in relock['steps'] if 'actions/checkout@' in uses(s)] != ['${{ runner.temp }}/home']:
+          # Matched by its end: Actions would expand a whole expression written here.
+          homes = [str((s.get('env') or {}).get('HOME')) for s in relock['steps'] if 'actions/checkout@' in uses(s)]
+          if len(homes) != 1 or not homes[0].endswith(' runner.temp }}/home'):
               bad.append('relock must check out in the new home')
           # Everything of the agent's enters through intake, before the push.
           ids = [s.get('id') for s in jobs['publish']['steps']]

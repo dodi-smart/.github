@@ -1,3 +1,14 @@
+## [1.69.4](https://github.com/dodi-smart/.github/compare/v1.69.3...v1.69.4) (2026-12-27)
+
+### 🐛 Bug Fixes
+
+* **merge-gate:** take deps:verified only for the commit or diff it was given for ([#310](https://github.com/dodi-smart/.github/issues/310)) ([5934add](https://github.com/dodi-smart/.github/commit/5934addd46389439890b3c458fef0d0e7fa95ef1))
+* **release:** report a release on a re-run, and stop deploys and back-merges failing on a race ([#307](https://github.com/dodi-smart/.github/issues/307)) ([3d335f7](https://github.com/dodi-smart/.github/commit/3d335f7a5f92c75b90762568482d23cc885be2e8))
+
+### ⚡ Performance Improvements
+
+* **factory:** read the month's agent spend only when an issue would be dispatched ([#308](https://github.com/dodi-smart/.github/issues/308)) ([4a77bc0](https://github.com/dodi-smart/.github/commit/4a77bc0651355e55c44ec3f9cf12b91ea253e94b))
+
 ## [1.69.3](https://github.com/dodi-smart/.github/compare/v1.69.2...v1.69.3) (2026-12-27)
 
 ### ⬆️ Dependencies

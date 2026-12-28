@@ -574,6 +574,49 @@ expect "and names the file and the branch" grep -qF 'why=claude-code-action refu
 validate '' old
 expect "an unreadable copy starts the agent as before" bash -c '! grep -q skipped= "$1"' _ "$WORK/out"
 
+# 8f. The pinned Claude Code: its path when it installs, no path and a warning when not.
+CLI_PIN=$(sed -n 's/^CLAUDE_CODE_VERSION=//p' "$HERE/claude-code.sh")
+mkdir -p "$WORK/cli-bin"
+# The fake installer writes a `claude` that reports STUB_VERSION, or fails.
+cat > "$WORK/cli-bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo x >> "$STUB_TRIES"
+[ "$STUB_VERSION" != none ] || exit 22
+printf '%s\n' 'mkdir -p "$HOME/.local/bin"; echo "$1" > "$HOME/asked"' \
+  "printf '#!/bin/sh\necho \"$STUB_VERSION (Claude Code)\"\n' > \"\$HOME/.local/bin/claude\"; chmod +x \"\$HOME/.local/bin/claude\""
+EOF
+chmod +x "$WORK/cli-bin/curl"
+# cli VERSION [LEFTOVER]: the version the installer delivers, and one already there.
+cli() {
+  rm -rf "$WORK/cli-home"; mkdir -p "$WORK/cli-home/.local/bin"; : > "$WORK/out"; : > "$WORK/tries"
+  if [ -n "${2:-}" ]; then
+    printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$2" > "$WORK/cli-home/.local/bin/claude"; chmod +x "$WORK/cli-home/.local/bin/claude"
+  fi
+  env -i PATH="$WORK/cli-bin:$PATH" HOME="$WORK/cli-home" RETRY_SECONDS=0 STUB_VERSION="$1" STUB_TRIES="$WORK/tries" \
+    GITHUB_OUTPUT="$WORK/out" bash "$HERE/claude-code.sh" > "$WORK/log" 2>&1
+}
+cli "$CLI_PIN"
+expect "the pinned Claude Code is installed and its path is out" grep -qx "path=$WORK/cli-home/.local/bin/claude" "$WORK/out"
+expect "and the installer was asked for the pinned version" test "$(cat "$WORK/cli-home/asked")" = "$CLI_PIN"
+cli "$CLI_PIN" "$CLI_PIN"
+expect "a copy already there is installed again, not trusted" test -s "$WORK/tries"
+cli none; rc=$?
+expect "a failed install does not fail the step" test "$rc" = 0
+expect "it is tried 3 times, gives no path and warns" bash -c '[ "$(wc -l < "$1")" -eq 3 ] && [ ! -s "$2" ] && grep -q "::warning title=Claude Code not pinned" "$3"' _ "$WORK/tries" "$WORK/out" "$WORK/log"
+cli 2.0.1
+expect "another version than the pinned one gives no path" bash -c '[ ! -s "$1" ]' _ "$WORK/out"
+cli_wired() {
+python3 - "$ROOT" <<'EOF'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1] + '/actions/run-agent/action.yml'))['runs']['steps']
+at = {s.get('id'): i for i, s in enumerate(steps)}
+assert at['cli'] < at['agent'] and steps[at['cli']]['if'] == steps[at['agent']]['if']
+assert 'claude-code.sh' in steps[at['cli']]['run']
+assert steps[at['agent']]['with']['path_to_claude_code_executable'] == '${{ steps.cli.outputs.path }}'
+EOF
+}
+expect "run-agent installs it before the agent and passes the path" cli_wired
+
 # 9. The actor step: the App that pushed a fix round may start the agent on it.
 # actor ACTOR: runs the step in $WORK/r; prints its fix-pusher output.
 actor() {

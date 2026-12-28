@@ -466,6 +466,12 @@ runs:
           echo "::warning title=Agent not started::$path differs from $DEFAULT_BRANCH, and claude-code-action would skip itself."
         fi
 
+    # The Claude Code version the models need. See claude-code.sh.
+    - id: cli
+      if: steps.validate.outputs.skipped == ''
+      shell: bash
+      run: '"$GITHUB_ACTION_PATH/claude-code.sh"'
+
     # Wall-clock for a session that leaves no result to read it from.
     - id: clock
       if: steps.validate.outputs.skipped == ''
@@ -478,6 +484,8 @@ runs:
       with:
         claude_code_oauth_token: ${{ inputs.oauth-token }}
         github_token: ${{ inputs.agent-github-token }}
+        # Empty when the install failed, and then the action installs its own.
+        path_to_claude_code_executable: ${{ steps.cli.outputs.path }}
         prompt: ${{ inputs.prompt }}
         use_sticky_comment: ${{ inputs.sticky-comment }}
         # Not inputs.track-progress. See the step above.

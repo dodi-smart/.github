@@ -1,3 +1,9 @@
+## [1.69.9](https://github.com/dodi-smart/.github/compare/v1.69.8...v1.69.9) (2026-12-28)
+
+### 🐛 Bug Fixes
+
+* **issue-triage:** keep a comment for the assistant from cancelling a triage ([bb7dd58](https://github.com/dodi-smart/.github/commit/bb7dd583ac3a15944d6374e750b01ede3afc19c9))
+
 ## [1.69.8](https://github.com/dodi-smart/.github/compare/v1.69.7...v1.69.8) (2026-12-28)
 
 ### 🐛 Bug Fixes

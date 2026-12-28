@@ -9,7 +9,7 @@ on:
   pull_request_review:
     types: [submitted]
   schedule:
-    - cron: '17 * * * *'
+    - cron: '17 */2 * * *'
 
 # A group for each run: judge.yml queues them per pull request itself, and here a
 # run it skips would cancel or replace one that has a verdict to post.

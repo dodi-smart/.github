@@ -977,6 +977,13 @@ jobs:
           events = str((triage.get('with') or {}).get('events', '')).split()
           if not events or any(e.startswith('pull_request') for e in events):
               bad.append('issue-triage must pass an events allow-list with no pull_request event, got ' + repr(events))
+          # A run joins the group before the gate reads its comment, so a comment
+          # for the assistant must not share the group of a triage it would cancel.
+          group = str(yaml.safe_load(open('.github/workflows/issue-triage.yml'))['concurrency']['group'])
+          exempt = [' contains(github.event.comment.body, \'@claude\')', 'github.run_id']
+          exempt += ['!contains(github.event.comment.body, \'@claude %s\')' % v for v in triage['with']['commands'].split()]
+          if any(e not in group for e in exempt):
+              bad.append('issue-triage: only a comment with one of the gate commands, or with no mention, may share the concurrency group')
           verify = [s for s in wf('deps-verify.yml')['verify']['steps'] if 'run-agent@' in str(s.get('uses', ''))][0]
           if 'needs.gate.outputs.dependency-bots' not in str(verify['with'].get('allowed-bots', '')):
               bad.append('deps-verify allowed-bots no longer reads the gate output')

@@ -790,7 +790,6 @@ jobs:
           MINTS = ('actions/app-token@', 'actions/create-github-app-token@')
           EXPR = re.compile(re.escape(D.strip()) + r'(.*?)\}\}', re.S)
           PENDING = {
-              'issue-triage.yml/triage':     'not yet split: the blocker mint follows the agent',
               'pr-iterate.yml/fix':          'not yet split: the push and the hand-off follow the agent',
               'pr-evidence.yml/guide':       'not yet split: the guide is published with the App after the agent',
               'pr-quiz.yml/generate':        'not yet split: the quiz is published with the App after the agent',
@@ -857,7 +856,7 @@ jobs:
           READ_ONLY = {'scoped.diff', 'scoped.log', 'deps-logs', 'deps-logs/ci.log', 'factory/ci.log', 'factory/review.md'}
           # Files the agent writes, and the staging copy pr-review uploads as an artifact.
           WRITTEN = ('review-body.md', 'review-verdict.json', 'deps-verdict.json', 'deps-verdict.md',
-                     'deps-bumps.json', 'pr.json')
+                     'deps-bumps.json', 'pr.json', 'triage.json', 'triage.md')
           STAGING = {'review-verdict/review-verdict.json'}
           # A plain expression, or a format() placeholder beside runner.temp.
           temp = re.compile(re.escape(D + 'runner.temp }}/') + r'([\w./-]*\w)')
@@ -2207,9 +2206,34 @@ jobs:
               'deps-verify.yml':     ('verify', 'push-round', {'pr-facts', 'setup-stack/resolve', 'deps-facts', 'sticky-comment', 'request-review'}),
               'issue-implement.yml': ('implement', 'factory', {'clear-request-label'}),
           }
-          for path in glob.glob('.github/workflows/*.yml'):
-              if 'actions/agent-handoff@' in open(path).read() and os.path.basename(path) not in {*SPLIT, 'self-test.yml'}:
-                  bad.append(path + ' hands an agent\'s work on and is not in SPLIT')
+          for path in sorted(glob.glob('.github/workflows/*.yml')):
+              f = os.path.basename(path)
+              if f in SPLIT or f == 'self-test.yml':
+                  continue
+              jobs = load(path)['jobs']
+              if not any(act(s) == 'agent-handoff' for j in jobs.values() for s in j.get('steps') or []):
+                  continue
+              # Files alone need no push and no checkout, so no SPLIT entry. The
+              # job that takes them in still runs no agent, and takes them in
+              # before any token exists.
+              for jn, job in jobs.items():
+                  steps, where = job.get('steps') or [], f + '/' + jn
+                  hands = [i for i, s in enumerate(steps) if act(s) == 'agent-handoff']
+                  if not hands:
+                      continue
+                  if any(steps[i]['with'].get('files-only') != 'true' for i in hands):
+                      bad.append(where + " hands an agent's commits on and is not in SPLIT")
+                      continue
+                  agent = any(act(s) == 'run-agent' for s in steps)
+                  if {steps[i]['with']['command'] for i in hands} != {'pack' if agent else 'intake'}:
+                      bad.append(where + ': a job that runs an agent packs, a job that runs none takes in')
+                  if not agent:
+                      if any('actions/checkout@' in uses(s) for s in steps):
+                          bad.append(where + " takes an agent's files in and checks code out")
+                      if act(steps[1]) != 'fresh-git' or 'if' in steps[1] or 'with' in steps[1]:
+                          bad.append(where + ' must run fresh-git for the whole job right after runner-report, on no condition')
+                      if any(act(s) == 'app-token' for s in steps[:max(hands)]):
+                          bad.append(where + ' mints a token before the hand-off is in')
           for f, (agent_job, pusher, extra) in SPLIT.items():
               jobs = load('.github/workflows/' + f)['jobs']
               pub = jobs['publish']['steps']

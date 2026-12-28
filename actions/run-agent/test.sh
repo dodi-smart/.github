@@ -122,16 +122,21 @@ assert doc['inputs']['fail-on-self-skip']['default'] == 'false', doc['inputs'].g
 fail = steps[-1]
 assert "inputs.fail-on-self-skip == 'true'" in fail['if'] and 'steps.outcome.outputs.self-skipped' in fail['if'], fail
 assert 'exit 1' in fail['run'], fail
-triage = yaml.safe_load(open(root + '/.github/workflows/issue-triage.yml'))['jobs']['triage']['steps']
-agent = [s for s in triage if 'run-agent@' in str(s.get('uses', ''))][0]['with']
+jobs = yaml.safe_load(open(root + '/.github/workflows/issue-triage.yml'))['jobs']
+agent = [s for s in jobs['triage']['steps'] if 'run-agent@' in str(s.get('uses', ''))][0]['with']
 assert agent.get('fail-on-self-skip') == 'true', agent.get('fail-on-self-skip')
-clear = triage[-1]
+publish, release = jobs['publish'], jobs['release']
+clear = publish['steps'][-1]
 assert clear.get('name') == 'Clear the request label', 'the label is cleared last'
-# Not on a cancel: the run that cancelled this one may be the one the label asked for.
-assert clear.get('if') == "always() && (!cancelled() || github.event.action == 'labeled')", clear.get('if')
+# Not on a cancel: the run that cancelled this one may be the one the label asked
+# for. The release job clears it then, and only for a run the label started.
+assert clear.get('if') == '${{ !cancelled() }}', clear.get('if')
+for part in ('always()', "github.event.action == 'labeled'", "needs.publish.result != 'success'"):
+    assert part in release['if'], (part, release['if'])
 # Through the shared action, whose own test covers the 404 and warning paths.
-assert 'actions/clear-request-label@' in clear.get('uses', ''), clear
-assert clear['with'].get('label') == 'agent:triage', clear['with']
+for step in (clear, release['steps'][-1]):
+    assert 'actions/clear-request-label@' in step.get('uses', ''), step
+    assert step['with'].get('label') == 'agent:triage', step['with']
 EOF
 }
 expect "a routed label reaches label_trigger, triage fails on a self-skip, and clears agent:triage last" self_skip_wired

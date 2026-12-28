@@ -27,8 +27,12 @@
 #                           (owner/name), NUMBER (the parent), GH_TOKEN,
 #                           DRY_RUN=1 to print and write nothing.
 #
-# Env for parse and run: PROPOSER, the exact login triage comments as
-# (default claude[bot]). Empty trusts no bot at all, only people.
+# Triage's own comment is one an App of this org posted and that carries
+# triage-apply's marker, which that action escapes out of the agent's text.
+#
+# Env for parse and run: PROPOSER, one more bot login to trust (default
+# claude[bot], whose comments triage posted as before). Empty trusts no bot at
+# all, only people.
 set -euo pipefail
 
 # Types a child may have. An Initiative's children are Epics; nothing below
@@ -37,18 +41,23 @@ CHILD_TYPES='Feature Improvement Task Chore Spike Bug Epic'
 PARENT_TYPES='Epic Initiative'
 MAX_CHILDREN=20
 MARKER='<!-- dodi-decompose -->'
+TRIAGE_MARKER='<!-- dodi-triage -->'   # actions/triage-apply writes it
 # `trim` is built into jq 1.7 only, and a self-hosted image may be older.
 JQ_DEFS='def trim_: gsub("^\\s+|\\s+$"; ""); def blank: type != "string" or trim_ == ""; '
 
 # The newest comment carrying a ```children block, from a source allowed to
-# propose: the triage agent, by its exact login, or a person with write
-# access. Any other bot is ignored, a dependency bot or another App included:
+# propose: triage (see the header), PROPOSER, or a person with write access.
+# The App's owner, not its login: GitHub sets both, and this job holds no App
+# key to ask which App is ours. Any other bot is ignored, a dependency bot or another App included:
 # the person who confirms read triage's list, so a newer list from anyone else
 # must not be the one filed. Prints the block's raw text, or nothing.
 pick_block() {
-  jq -r --arg by "${PROPOSER-claude[bot]}" '
+  jq -r --arg by "${PROPOSER-claude[bot]}" --arg owner "$1" --arg marker "$TRIAGE_MARKER" '
     [ .[]
       | select(($by != "" and (.user.login // "") == $by)
+               or ($by != "" and .user.type == "Bot"
+                   and (.performed_via_github_app.owner.login? // "") == $owner
+                   and ((.body // "") | contains($marker)))
                or ((.user.type // "") != "Bot"
                    and ((.author_association // "") | IN("OWNER","MEMBER","COLLABORATOR"))))
       | select((.body // "") | test("(^|\n)```children[ \t]*\r?\n")) ]
@@ -63,7 +72,7 @@ pick_block() {
 
 parse() {
   local owner="$1" repo="$2" raw
-  raw="$(pick_block)"
+  raw="$(pick_block "$owner")"
   if [ -z "$raw" ]; then
     echo "no \`\`\`children block from triage or a maintainer on this issue" >&2
     exit 2

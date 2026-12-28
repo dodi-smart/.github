@@ -54,6 +54,19 @@ if printf '%s' "[$(comment Bot NONE "$(block "$one")" 'dodi-app[bot]')]" | PROPO
   ok "PROPOSER names the triage login"; else bad "PROPOSER names the triage login"; fi
 if printf '%s' "[$(comment Bot NONE "$(block "$one")")]" | PROPOSER='' "$HERE/decompose.sh" parse acme web >/dev/null 2>&1; then
   bad "an empty PROPOSER trusts no bot"; else ok "an empty PROPOSER trusts no bot"; fi
+# Triage's comment: this org's App and triage-apply's marker, both.
+applied() {  # $1 the App's owner, $2 body
+  comment Bot NONE "$2" 'org-app[bot]' | jq --arg o "$1" '. + {performed_via_github_app: {slug: "org-app", owner: {login: $o}}}'
+}
+marked() { printf '%s\n<!-- dodi-triage -->\n' "$(block "$one")"; }
+parse_ok "triage's comment, posted by this org's App" "[$(applied acme "$(marked)")]" 'length == 1'
+parse_no "the marker from another org's App"  "[$(applied github "$(marked)")]" 'no ```children block'
+parse_no "this org's App without the marker"  "[$(applied acme "$(block "$one")")]" 'no ```children block'
+parse_no "the marker from a bot with no App"  "[$(comment Bot NONE "$(marked)" 'org-app[bot]')]" 'no ```children block'
+parse_no "the marker from an outsider"        "[$(comment User NONE "$(marked)")]" 'no ```children block'
+if printf '%s' "[$(applied acme "$(marked)")]" | PROPOSER='' "$HERE/decompose.sh" parse acme web >/dev/null 2>&1; then
+  bad "an empty PROPOSER does not trust triage either"; else ok "an empty PROPOSER does not trust triage either"; fi
+if grep -qF "MARKER='<!-- dodi-triage -->'" "$HERE/../triage-apply/apply.sh"; then ok "the marker is the one triage-apply writes"; else bad "the marker drifted from triage-apply"; fi
 parse_no "no block at all"                 "[$(comment Bot NONE 'just a plan')]" 'no ```children block'
 parse_no "no comments"                     '[]' 'no ```children block'
 # shellcheck disable=SC2016  # literal markdown fence

@@ -38,7 +38,7 @@ notes.md 20'
 run() {
   : > "$T/out"
   ( cd "$2" && env RUNNER_TEMP="$T" NAME=round BASE_SHA="$BASE" DIR="$3" FILES="$FILES" CHECKOUT="${CHECKOUT:-true}" \
-      GITHUB_OUTPUT="$T/out" "$HERE/handoff.sh" "$1" ) >> "$T/log" 2>&1
+      FILES_ONLY="${FILES_ONLY:-}" GITHUB_OUTPUT="$T/out" "$HERE/handoff.sh" "$1" ) >> "$T/log" 2>&1
 }
 pack()   { run pack "$A" "$T/agent-out"; }
 intake() { run intake "$P" "$T/in"; }
@@ -95,6 +95,18 @@ expect "pack drops a link"                       test ! -e "$H/verdict.json"
 ln -s /etc/hosts "$H/verdict.json"; printf '%21s' x > "$H/notes.md"; echo x > "$H/extra"
 intake
 expect "intake drops a link, a long file and one it does not know" test -z "$(ls -A "$T/in")"
+
+echo "== files alone =="
+clones; echo x > "$A/x"; save "$A" fix; echo '{}' > "$T/agent-out/verdict.json"; echo no > "$T/agent-out/other"
+mkdir "$T/bare"   # not a checkout
+FILES_ONLY=true run pack "$T/bare" "$T/agent-out"
+expect "pack needs no checkout, and hands on no commits" test "$(got commits)|$(cd "$H" && echo *)" = '0|verdict.json'
+bundle HEAD --not "$BASE"
+FILES_ONLY=true run intake "$T/bare" "$T/in"
+expect "neither does intake, which reads no bundle" test "$(got received)|$(got commits)|$(cd "$T/in" && echo *)" = 'true|0|verdict.json'
+ln -sf /etc/hosts "$H/verdict.json"
+FILES_ONLY=true run intake "$T/bare" "$T/in"
+expect "and still drops a link"                  test -z "$(ls -A "$T/in")"
 
 echo "== bundles intake refuses =="
 # fixed: a case whose agent made one commit, with REF on it.

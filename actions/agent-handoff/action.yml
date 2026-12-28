@@ -1,8 +1,7 @@
 # Commits and files from a job that runs an agent, for a job that runs none.
 # The job with the agent holds no org App key; the job that publishes does.
-# `pack` runs in the first, `intake` in the second. (pr-review hands on one text
-# file and has no checkout, so it keeps its own.) What
-# intake refuses is in handoff.sh.
+# `pack` runs in the first, `intake` in the second. (pr-review keeps
+# its own hand-off.) What intake refuses is in handoff.sh.
 #
 # Commits travel as a git bundle, not a patch: actions/push-round checks their
 # authors, merges and trailers, which a patch loses.
@@ -12,7 +11,8 @@ description: Pack an agent's commits and files as an artifact, or take them in a
 inputs:
   command:  { description: 'pack | intake', required: true }
   name:     { description: 'The artifact, and the ref the commits arrive under: refs/handoff/<name>', required: true }
-  base-sha: { description: 'The commit the work started from. The commits handed on are those on top of it', required: true }
+  base-sha: { description: 'The commit the work started from. The commits handed on are those on top of it. Required unless files-only', default: '' }
+  files-only: { description: "'true' hands on the files alone: no commits, no git, no checkout needed", default: 'false' }
   dir:      { description: 'Where the files are. Empty: a hand-off of commits alone', default: '' }
   files: { description: 'One `<file name> <max bytes>` per line. Nothing else in dir is handed on or taken in', default: '' }
   checkout: { description: "intake: 'true' also checks the commits out, detached", default: 'false' }
@@ -31,6 +31,7 @@ runs:
       env:
         NAME:     ${{ inputs.name }}
         BASE_SHA: ${{ inputs.base-sha }}
+        FILES_ONLY: ${{ inputs.files-only }}
         DIR:      ${{ inputs.dir }}
         FILES:    ${{ inputs.files }}
       run: '"$GITHUB_ACTION_PATH/handoff.sh" pack'
@@ -58,6 +59,7 @@ runs:
       env:
         NAME:     ${{ inputs.name }}
         BASE_SHA: ${{ inputs.base-sha }}
+        FILES_ONLY: ${{ inputs.files-only }}
         DIR:      ${{ inputs.dir }}
         FILES:    ${{ inputs.files }}
         CHECKOUT: ${{ inputs.checkout }}

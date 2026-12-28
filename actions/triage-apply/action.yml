@@ -1,0 +1,53 @@
+# Thin wrapper; what may be written, and why nothing else can be, is in apply.sh.
+name: Apply triage
+description: Check what the triage agent left and write it onto the issue. The only step of triage that writes.
+
+inputs:
+  issue:
+    description: 'The issue number'
+    required: true
+  report:
+    description: "The agent's triage.json"
+    required: true
+  comment:
+    description: "The agent's triage.md"
+    required: true
+  mode:
+    description: "The gate's mode: triage | answer"
+    default: triage
+  token:
+    description: 'Labels and the issue type. GITHUB_TOKEN, whose writes start no workflow'
+    default: ${{ github.token }}
+  app-token:
+    description: >-
+      The org App's token, for the comment and the fields. decompose reads a
+      proposal only from a comment this App posted. Empty: `token` writes them.
+    default: ''
+
+outputs:
+  outcome:
+    description: 'triaged | nothing | failed'
+    value: ${{ steps.apply.outputs.outcome }}
+  state:
+    description: 'The Triage state written'
+    value: ${{ steps.apply.outputs.state }}
+  blockers:
+    description: "'true' when the plan names blockers in another repository"
+    value: ${{ steps.apply.outputs.blockers }}
+
+runs:
+  using: composite
+  steps:
+    - id: apply
+      shell: bash
+      env:
+        REPO:        ${{ github.repository }}
+        ISSUE:       ${{ inputs.issue }}
+        REPORT:      ${{ inputs.report }}
+        COMMENT:     ${{ inputs.comment }}
+        MODE:        ${{ inputs.mode }}
+        GH_TOKEN:    ${{ inputs.token }}
+        APP_TOKEN:   ${{ inputs.app-token }}
+        RUN:         ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: '"$ACTION_PATH/apply.sh"'

@@ -88,6 +88,10 @@ concurrency:
 # Every job grants its own, so one added later starts with nothing.
 permissions: {}
 
+env:
+  # What crosses from fix to publish beside the commits, with a size each.
+  HANDOFF_FILES: note.md 16384
+
 jobs:
   # Payload-only pre-filter in the `if:`, so traffic this workflow ignores costs
   # no runner. It is looser than the gate: agent:no-touch, the live labels and
@@ -112,6 +116,10 @@ jobs:
       actions: read            # the runs whose notices hold the issue's spend
     outputs:
       action:   ${{ steps.route.outputs.action }}
+      # 'true' for a fix round, the one decision an agent acts on.
+      proceed:  ${{ startsWith(steps.route.outputs.action || '', 'fix-') }}
+      head-sha: ${{ steps.decide.outputs.head-sha }}
+      max-rounds: ${{ inputs.max-rounds }}
       reason:   ${{ steps.decide.outputs.reason }}
       number:   ${{ steps.decide.outputs.number }}
       head-ref: ${{ steps.decide.outputs.head-ref }}
@@ -551,19 +559,20 @@ jobs:
           args:       ${{ steps.merge.outputs.refused || steps.push.outputs.refused }}
           app-token:  ${{ steps.handoff-token.outputs.token }}
 
-  # One fix round. The agent commits; the push step writes the round and
-  # refuses a holdout edit, a stranger's commit, the cap, or a moved branch.
+  # One fix round. The agent only commits; publish pushes. This job's token can
+  # only read, and it names no App key.
   fix:
     needs: [gate]
-    if: needs.gate.outputs.action == 'fix-ci' || needs.gate.outputs.action == 'fix-review'
+    if: needs.gate.outputs.proceed == 'true'
     runs-on: ${{ fromJson(needs.gate.outputs.runner) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
-      pull-requests: write     # to say why a round was not pushed
+      pull-requests: read
       issues: read
       actions: read            # the failed jobs' logs
-      id-token: write
+    outputs:
+      why: ${{ steps.agent.outputs.why }}
     env:
       GH_TOKEN: ${{ github.token }}
       REPO:     ${{ github.repository }}
@@ -573,12 +582,13 @@ jobs:
         with:
           selector: ${{ needs.gate.outputs.runner }}
 
-      # The PR branch, with no credentials left behind for the repo's scripts.
+      # The head the gate decided on, which publish starts from too, with no
+      # credentials left behind for the repo's scripts. Every blob is fetched
+      # here, because the hand-off packs commits and could not fetch one later.
       - uses: actions/checkout@v7
         with:
-          ref: ${{ needs.gate.outputs.head-ref }}
+          ref: ${{ needs.gate.outputs.head-sha }}
           fetch-depth: 0
-          filter: blob:none   # history for the round's range, blobs on demand
           persist-credentials: false
 
       - id: facts
@@ -593,10 +603,7 @@ jobs:
           OUT="$RUNNER_TEMP/factory"
           echo "OUT=$OUT" >> "$GITHUB_ENV"
           mkdir -p "$OUT"
-          {
-            echo "base-sha=$(git rev-parse HEAD)"
-            echo "round=$(( ${ROUNDS:-0} + 1 ))"
-          } >> "$GITHUB_OUTPUT"
+          echo "round=$(( ${ROUNDS:-0} + 1 ))" >> "$GITHUB_OUTPUT"
           if [ "$ACTION" = fix-ci ] && [ -n "$RUN_ID" ]; then
             gh run view "$RUN_ID" --repo "$REPO" --log-failed > "$OUT/ci.log" 2>&1 || true
           fi
@@ -613,6 +620,8 @@ jobs:
         uses: dodi-smart/.github/actions/run-agent@v1
         with:
           oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # This job's GITHUB_TOKEN, so the job needs no `id-token: write`.
+          agent-github-token: ${{ github.token }}
           # actions/pick-model: a first CI fix is usually mechanical, lint
           # alone more so. Review findings and a second attempt get the
           # stronger model.
@@ -635,7 +644,7 @@ jobs:
           allowed-tools: 'Bash "Bash(gh:*)" Read Write Edit Grep Glob'
           prompt: |
             Fix pull request #${{ needs.gate.outputs.number }} in ${{ github.repository }}.
-            You are on its branch `${{ needs.gate.outputs.head-ref }}`, base
+            The checkout is the head of its branch `${{ needs.gate.outputs.head-ref }}`, base
             `${{ needs.gate.outputs.base-ref }}`. It implements issue
             #${{ needs.gate.outputs.issue }}; read the plan there with
             `gh issue view ${{ needs.gate.outputs.issue }} --comments`.
@@ -649,11 +658,15 @@ jobs:
             acceptance tests written before the code. You may read and run
             them. You may NOT change, rename or delete them, or the list. A
             push step refuses any round that does, and the round is lost. If a
-            holdout test is wrong, say so with `gh pr comment` and stop.
+            holdout test is wrong, say so in the note and stop.
+
+            The note is `${{ runner.temp }}/agent-out/note.md`, a few lines of Markdown. Your token
+            can only read, so a later step posts it on the pull request, whether or
+            not your commits are pushed. Write one only when this prompt says to.
 
             1. Find the cause. A failure that is the runner's (exit 137, a killed
-               process, a network timeout) is not yours to fix: say so with
-               `gh pr comment` and commit nothing.
+               process, a network timeout) is not yours to fix: say so in the
+               note and commit nothing.
             2. Make the smallest change that fixes it, matching the surrounding
                code. Run the commands that failed until they pass.
             3. Commit with a conventional message, e.g. `fix(auth): handle an
@@ -662,32 +675,90 @@ jobs:
             Do not comment a summary, change labels, mark the PR ready, or
             merge. The steps after you do what is needed.
 
-      # The holdout list as round 0 wrote it, as push-round's refuse-paths.
+      # The commits on top of the head the gate read, and the note. Nothing else
+      # crosses.
+      - if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
+        uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:  pack
+          name:     pr-iterate-round
+          base-sha: ${{ needs.gate.outputs.head-sha }}
+          dir:      ${{ runner.temp }}/agent-out
+          files:    ${{ env.HANDOFF_FILES }}
+
+  # Pushes the round and says on the PR why one was not. This job holds the org
+  # App key, so it runs no agent and nothing from the checkout: it reads it and
+  # never executes it. What fix hands over is untrusted. The head, the round
+  # count and the issue come from the gate.
+  #
+  # It runs whatever became of fix, so a job that died on the way (a lost
+  # runner, its timeout) still ends in a comment.
+  publish:
+    needs: [gate, fix]
+    if: ${{ !cancelled() && needs.gate.outputs.proceed == 'true' }}
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 15
+    permissions:
+      contents: read           # the push uses the App token
+      pull-requests: write     # to say why a round was not pushed
+      issues: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO:     ${{ github.repository }}
+      PR:       ${{ needs.gate.outputs.number }}
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+
+      # The agent's job may have been the last one on this runner.
+      - uses: dodi-smart/.github/actions/fresh-git@v1
+
+      # Every file's content is fetched here: push-round compares versions of a
+      # file, and no credentials persist to fetch one later.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.head-sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The holdout list as round 0 wrote it, as push-round's refuse-paths, read
+      # before the agent's commits are on the checkout.
       - id: holdout
-        if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
         uses: dodi-smart/.github/actions/factory@v1
         with:
           command:  holdout
-          base-sha: ${{ steps.facts.outputs.base-sha }}
+          base-sha: ${{ needs.gate.outputs.head-sha }}
           issue:    ${{ needs.gate.outputs.issue }}
+
+      - id: round
+        if: ${{ !cancelled() }}
+        uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:  intake
+          name:     pr-iterate-round
+          base-sha: ${{ needs.gate.outputs.head-sha }}
+          dir:      ${{ runner.temp }}/agent-out
+          files:    ${{ env.HANDOFF_FILES }}
+          checkout: 'true'
 
       # Only this step pushes: one commit with a Factory-Round trailer, refused
       # on a holdout edit, a stranger's commit, the cap, or a moved branch. It
       # mints the App token itself, after its checks. Never without the holdout
       # list: a list that could not be read would refuse nothing.
       - id: push
-        if: ${{ !cancelled() && steps.holdout.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.holdout.outcome == 'success' && steps.round.outcome == 'success' && steps.round.outputs.refused == '' }}
         uses: dodi-smart/.github/actions/push-round@v1
         with:
-          base-sha:     ${{ steps.facts.outputs.base-sha }}
+          base-sha:     ${{ needs.gate.outputs.head-sha }}
           head-ref:     ${{ needs.gate.outputs.head-ref }}
           rounds:       ${{ needs.gate.outputs.rounds }}
-          max-rounds:   ${{ inputs.max-rounds }}
+          max-rounds:   ${{ needs.gate.outputs.max-rounds }}
           trailer-key:  Factory-Round
           author-name:  claude[bot]
           author-email: 41898282+claude[bot]@users.noreply.github.com
           # The agent may set its own identity; the round is rewritten as
-          # claude[bot] either way, and only this job's agent committed here.
+          # claude[bot] either way, and only fix's agent committed here.
           agent-emails: |
             41898282+claude[bot]@users.noreply.github.com
             claude@anthropic.com
@@ -695,38 +766,58 @@ jobs:
           client-id:    ${{ secrets.GH_APP_CLIENT_ID }}
           private-key:  ${{ secrets.GH_APP_PRIVATE_KEY }}
 
+      # A pushed round starts PR Checks on the new head, and its completion
+      # starts the next decision, so it needs no comment unless the agent left a
+      # note. A round that was not pushed always gets one.
+      - id: say
+        if: ${{ always() }}
+        env:
+          PUSHED: ${{ steps.push.outputs.pushed }}
+          NOTE:   ${{ runner.temp }}/agent-out/note.md
+        run: |
+          if [ "$PUSHED" != true ] || [ -s "$NOTE" ]; then echo 'post=true' >> "$GITHUB_OUTPUT"; fi
+
       # The hand-off comment carries the refusal record, so the org App posts
       # it: the factory checks and the scorecard trust that one login. A GITHUB_TOKEN
       # comment is github-actions[bot], which any workflow here can post as.
       # With no App, the comment goes out without the record.
       - id: handoff-token
-        if: ${{ always() && steps.push.outputs.pushed != 'true' }}
+        if: ${{ always() && steps.say.outputs.post == 'true' }}
         uses: dodi-smart/.github/actions/app-token@v1
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
           permissions: pull-requests:write issues:write
 
-      # A pushed round starts PR Checks on the new head, and its completion
-      # starts the next decision. Anything else is said on the PR.
-      - if: ${{ always() && steps.push.outputs.pushed != 'true' }}
+      - if: ${{ always() && steps.say.outputs.post == 'true' }}
         env:
-          REFUSED: ${{ steps.push.outputs.refused }}
+          PUSHED:  ${{ steps.push.outputs.pushed }}
+          REFUSED: ${{ steps.push.outputs.refused || steps.round.outputs.refused }}
           # push-round's metadata-only refusal marker; empty when nothing was refused.
           RECORD:  ${{ steps.push.outputs.record }}
           APP_TOKEN: ${{ steps.handoff-token.outputs.token }}
           # Why the agent did not start or stopped without a result, from
           # run-agent. Empty for a run that finished normally.
-          AGENT_WHY: ${{ steps.agent.outputs.why }}
-          HOLDOUT: ${{ steps.holdout.outcome }}
-          RUN:     ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          AGENT_WHY: ${{ needs.fix.outputs.why }}
+          HOLDOUT:  ${{ steps.holdout.outcome }}
+          RECEIVED: ${{ steps.round.outputs.received }}
+          FIX_JOB:  ${{ needs.fix.result }}
+          NOTE:     ${{ runner.temp }}/agent-out/note.md
+          RUN:      ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          why="${REFUSED:-${AGENT_WHY:-the agent committed nothing}}"
+          none='the agent committed nothing'
+          # Nothing arrived, and nothing refused it: the job ended on the way.
+          [ "$RECEIVED" = true ] || [ "$FIX_JOB" = success ] || none="the agent's job did not finish ($FIX_JOB)"
+          why="${REFUSED:-${AGENT_WHY:-$none}}"
           [ "$HOLDOUT" != failure ] || why='the holdout list could not be read'
-          # The reason quotes paths and authors the agent chose: an HTML
-          # comment opener in it is escaped, so it cannot forge a record.
-          why=$(printf '%s' "$why" | sed 's/<!--/\&lt;!--/g')
           body="**Fix round not pushed.** $why. [Run log]($RUN)."
+          [ "$PUSHED" != true ] || body="**Fix round pushed.** The agent left a note. [Run log]($RUN)."
+          [ ! -s "$NOTE" ] || body="$body"$'\n\n'"$(cat "$NOTE")"
+          # The reason quotes paths and authors the agent chose, and the note is
+          # the agent's: an HTML comment opener in either is escaped, so it
+          # cannot forge a record, and an @claude broken, so it is no command.
+          zw=$'\xe2\x80\x8b'
+          body=$(printf '%s' "$body" | sed -e 's/<!--/\&lt;!--/g' -e "s/@\([Cc][Ll][Aa][Uu][Dd][Ee]\)/@$zw\1/g")
           [ -z "$APP_TOKEN" ] || [ -z "$RECORD" ] || body="$body"$'\n\n'"$RECORD"
           GH_TOKEN="${APP_TOKEN:-$GH_TOKEN}" gh pr comment "$PR" --repo "$REPO" --body "$body" || true

@@ -368,12 +368,12 @@ jobs:
               # One holdout list per issue: the shared file conflicted between agent PRs.
               if re.search(r'\.factory/holdout(?!\.d/)', str((agent.get('with') or {}).get('prompt', ''))):
                   bad.append('%s %s: the prompt names the shared .factory/holdout, not .factory/holdout.d/<issue>' % (f, job))
-          hold = [s for s in yaml.safe_load(open('.github/workflows/pr-iterate.yml'))['jobs']['fix']['steps'] if s.get('id') == 'holdout']
+          hold = [s for s in yaml.safe_load(open('.github/workflows/pr-iterate.yml'))['jobs']['publish']['steps'] if s.get('id') == 'holdout']
           if not hold or 'needs.gate.outputs.issue' not in str((hold[0].get('with') or {}).get('issue', '')):
-              bad.append('pr-iterate fix: the holdout step must pass the PR issue')
-          fixpush = [s for s in yaml.safe_load(open('.github/workflows/pr-iterate.yml'))['jobs']['fix']['steps'] if s.get('id') == 'push']
+              bad.append('pr-iterate publish: the holdout step must pass the PR issue')
+          fixpush = [s for s in yaml.safe_load(open('.github/workflows/pr-iterate.yml'))['jobs']['publish']['steps'] if s.get('id') == 'push']
           if not fixpush or 'actions/push-round@' not in fixpush[0].get('uses', '') or "steps.holdout.outcome == 'success'" not in str(fixpush[0].get('if', '')):
-              bad.append('pr-iterate fix: the push step must be push-round and not run without the holdout list')
+              bad.append('pr-iterate publish: the push step must be push-round and not run without the holdout list')
           # Round 0 and every push-round round pass the test-weakening guard, and
           # no caller can switch it off: a guard an input disables is advice.
           for f, needle in (('actions/push-round/round.sh', '"$HERE/guard.sh"'),
@@ -790,7 +790,6 @@ jobs:
           MINTS = ('actions/app-token@', 'actions/create-github-app-token@')
           EXPR = re.compile(re.escape(D.strip()) + r'(.*?)\}\}', re.S)
           PENDING = {
-              'pr-iterate.yml/fix':          'not yet split: the push and the hand-off follow the agent',
               'claude-assist.yml/assist':    'no App key, but the agent trades OIDC for the Claude App token',
           }
 
@@ -854,7 +853,7 @@ jobs:
           READ_ONLY = {'scoped.diff', 'scoped.log', 'deps-logs', 'deps-logs/ci.log', 'factory/ci.log', 'factory/review.md'}
           # Files the agent writes, and the staging copy pr-review uploads as an artifact.
           WRITTEN = ('review-body.md', 'review-verdict.json', 'deps-verdict.json', 'deps-verdict.md',
-                     'deps-bumps.json', 'pr.json', 'triage.json', 'triage.md')
+                     'deps-bumps.json', 'pr.json', 'triage.json', 'triage.md', 'note.md')
           STAGING = {'review-verdict/review-verdict.json'}
           # A plain expression, or a format() placeholder beside runner.temp.
           temp = re.compile(re.escape(D + 'runner.temp }}/') + r'([\w./-]*\w)')
@@ -2212,7 +2211,10 @@ jobs:
           SPLIT = {
               'deps-verify.yml':     ('verify', 'push-round', {'pr-facts', 'setup-stack/resolve', 'deps-facts', 'sticky-comment', 'request-review'}),
               'issue-implement.yml': ('implement', 'factory', {'clear-request-label'}),
+              'pr-iterate.yml':      ('fix', 'push-round', {'factory'}),
           }
+          # Merge the base in and push it, with no agent's work in reach.
+          MERGE_JOBS = {('pr-iterate.yml', 'update'), ('pr-iterate.yml', 'update-deps')}
           for path in sorted(glob.glob('.github/workflows/*.yml')):
               f = os.path.basename(path)
               if f in SPLIT or f == 'self-test.yml':
@@ -2251,7 +2253,7 @@ jobs:
                       where = '%s %s/%s' % (f, jn, s.get('id') or s.get('name') or uses(s) or '?')
                       if 'git push' in str(s.get('run', '')):
                           bad.append(where + ': git push in a run step; %s pushes' % pusher)
-                      if is_push(s) and jn != 'publish':
+                      if is_push(s) and jn != 'publish' and not ((f, jn) in MERGE_JOBS and s['with'].get('merge') == 'true'):
                           bad.append(where + ': pushes; only publish may')
                       if act(s) == 'run-agent' and jn != agent_job:
                           bad.append(where + ': runs an agent; only %s may' % agent_job)

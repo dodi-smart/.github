@@ -14,8 +14,9 @@
 #   schedule                           an unanswered request ends in `error`
 #
 # The judge has no statuses permission, so it can never post its own verdict.
-# The verdict is advisory: no gate reads it until a new decision says so. The
-# README's "Judge verdict" section is the contract Grok Bot writes to.
+# The merge gate reads the verdict in its `factory` and `change-request`
+# policies; elsewhere it informs the reviewer. The README's "Judge verdict"
+# section is the contract Grok Bot writes to.
 #
 # Kill switch: the org or repo variable FACTORY_JUDGE set to 'false'.
 #
@@ -23,11 +24,13 @@
 #   on:
 #     pull_request:        { types: [labeled, synchronize] }
 #     pull_request_review: { types: [submitted] }
-#     schedule:            [{ cron: '17 * * * *' }]
+#     schedule:            [{ cron: '17 */2 * * *' }]
 #   jobs:
 #     judge:
 #       uses: dodi-smart/.github/.github/workflows/judge.yml@v1
-#       secrets: inherit
+#       secrets:
+#         GH_APP_CLIENT_ID: ${{ secrets.GH_APP_CLIENT_ID }}
+#         GH_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
 name: Judge
 
 on:

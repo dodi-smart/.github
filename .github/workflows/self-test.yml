@@ -355,7 +355,8 @@ jobs:
               bad.append('pr-iterate must relay a fix decided on a status event')
           if 'route.outputs.action' not in str((gate.get('outputs') or {}).get('action', '')):
               bad.append('pr-iterate gate must publish the routed action, not the raw decision')
-          for f, job in (('deps-verify.yml', 'verify'), ('issue-implement.yml', 'implement'), ('pr-iterate.yml', 'fix')):
+          for f, job in (('deps-verify.yml', 'verify'), ('issue-implement.yml', 'implement'), ('pr-iterate.yml', 'fix'),
+                         ('claude-assist.yml', 'assist')):
               j = yaml.safe_load(open('.github/workflows/' + f))['jobs'][job]
               if (j.get('permissions') or {}).get('contents') != 'read':
                   bad.append('%s %s: the agent job holds contents write; pushes go through the factory step' % (f, job))
@@ -778,8 +779,7 @@ jobs:
 
       # An agent job names no secret but the agent's own, mints no App token and
       # holds no `id-token: write` (AGENTS.md has why). Every agent job, a new one
-      # included, unless PENDING names it; an entry that starts passing is an
-      # error, so the list only shrinks.
+      # included, with no exceptions.
       - name: No agent job can reach the App key
         run: |
           set -euo pipefail
@@ -789,9 +789,6 @@ jobs:
           AGENT_SECRETS = {'CLAUDE_CODE_OAUTH_TOKEN', 'AGENT_ENV_SECRET'}
           MINTS = ('actions/app-token@', 'actions/create-github-app-token@')
           EXPR = re.compile(re.escape(D.strip()) + r'(.*?)\}\}', re.S)
-          PENDING = {
-              'claude-assist.yml/assist':    'no App key, but the agent trades OIDC for the Claude App token',
-          }
 
           def problems(wf, job):
               steps = job.get('steps') or []
@@ -828,16 +825,11 @@ jobs:
                   key = f + '/' + jn
                   seen.add(key)
                   found = problems(wf, job)
-                  if key in PENDING:
-                      if not found:
-                          bad.append(key + ' holds nothing the rule forbids now; drop it from PENDING')
-                  elif found:
+                  if found:
                       bad.append(key + ' runs an agent and ' + '; '.join(found))
-          for key in sorted(set(PENDING) - seen):
-              bad.append(key + ' is listed in PENDING but runs no agent')
           if bad:
               sys.exit('::error::' + ' | '.join(bad) + '. Move the App step to a job that needs the agent job and runs no agent.')
-          print('%d agent job(s) hold no App key, App token or id-token; %d pending' % (len(seen - set(PENDING)), len(PENDING)))
+          print('%d agent job(s) hold no App key, App token or id-token' % len(seen))
           PY
 
       # A path outside agent-out is refused by Claude Code and the run still goes
@@ -853,7 +845,7 @@ jobs:
           READ_ONLY = {'scoped.diff', 'scoped.log', 'deps-logs', 'deps-logs/ci.log', 'factory/ci.log', 'factory/review.md'}
           # Files the agent writes, and the staging copy pr-review uploads as an artifact.
           WRITTEN = ('review-body.md', 'review-verdict.json', 'deps-verdict.json', 'deps-verdict.md',
-                     'deps-bumps.json', 'pr.json', 'triage.json', 'triage.md', 'note.md')
+                     'deps-bumps.json', 'pr.json', 'triage.json', 'triage.md', 'note.md', 'reply.md')
           STAGING = {'review-verdict/review-verdict.json'}
           # A plain expression, or a format() placeholder beside runner.temp.
           temp = re.compile(re.escape(D + 'runner.temp }}/') + r'([\w./-]*\w)')
@@ -2212,6 +2204,7 @@ jobs:
               'deps-verify.yml':     ('verify', 'push-round', {'pr-facts', 'setup-stack/resolve', 'deps-facts', 'sticky-comment', 'request-review'}),
               'issue-implement.yml': ('implement', 'factory', {'clear-request-label'}),
               'pr-iterate.yml':      ('fix', 'push-round', {'factory'}),
+              'claude-assist.yml':   ('assist', 'push-round', set()),
           }
           # Merge the base in and push it, with no agent's work in reach.
           MERGE_JOBS = {('pr-iterate.yml', 'update'), ('pr-iterate.yml', 'update-deps')}

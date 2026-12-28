@@ -178,7 +178,7 @@ round() {  # round [ISSUE] -> refused (empty when the round is ready); ISSUE def
   ( cd "$WORK/r" && env -i PATH="$PATH" HOME="$WORK" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null \
       BASE_SHA="$BASE" ROUNDS=0 MAX_ROUNDS=3 ALLOWED=true AGENT_EMAILS="$AGENT" \
       AUTHOR_NAME='claude[bot]' AUTHOR_EMAIL="$AGENT" REFUSE_PATHS="$paths" \
-      GITHUB_OUTPUT="$WORK/out" bash "$ROUND_SH" check ) > "$WORK/log" 2>&1
+      HEAD_REF=feat/1-x GITHUB_OUTPUT="$WORK/out" bash "$ROUND_SH" check ) > "$WORK/log" 2>&1
   val refused
 }
 holdout_repo; commit "$AGENT" src/a.ts 'fix: make the test pass'

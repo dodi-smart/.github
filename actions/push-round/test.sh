@@ -64,7 +64,7 @@ phase() {
       LOCK="${LOCK-$lk}" LOCKFILES="$LOCKS" ENV_FILE='' RELOCK_REF="${RREF-refs/handoff/relock}" \
       TRAILER_KEY=Deps-Verify-Round RECORD_TRAILER=Deps-Verify-Bump RECORDED="$(sed -n 's/^recorded=//p' "$WORK/out")" \
       HOLD_GATE_FILES="${HOLDGF:-}" HELD_PATCH="$WORK/held.patch" HELD="$(sed -n 's/^held=//p' "$WORK/out")" \
-      HEAD_REF=renovate/x REPO=o/r APP_TOKEN="${TOKEN:-}" GITHUB_OUTPUT="$WORK/out" bash "$HERE/round.sh" "$1" ) >> "$WORK/log" 2>&1
+      HEAD_REF="${HEADREF:-renovate/x}" DEFAULT_BRANCH=trunk REPO=o/r APP_TOKEN="${TOKEN:-}" GITHUB_OUTPUT="$WORK/out" bash "$HERE/round.sh" "$1" ) >> "$WORK/log" 2>&1
 }
 # relocked: what the relock job hands on, as a ref beside the round. Its own
 # exit status. The round's branch is left where it was.
@@ -215,6 +215,11 @@ expect "an unread precondition refuses, never guesses" test "$(refused)" = "the 
 repo; commit "$CLAUDE_EMAIL" src/a.ts
 round 2
 expect "the round cap refuses"                       test "$(refused)" = 'round cap of 2 reached'
+for b in trunk main master develop; do
+  repo; commit "$CLAUDE_EMAIL" src/a.ts
+  HEADREF=$b round
+  expect "nothing is pushed to $b" test "$(refused)" = "$b is a long-lived branch, and it changes only through a pull request"
+done
 
 # Paths and lines.
 repo; commit "$CLAUDE_EMAIL" yarn.lock

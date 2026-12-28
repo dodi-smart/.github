@@ -161,6 +161,13 @@ if [ "$ACTION" = "labeled" ]; then
   stop "labeled '$LABEL', only $REQUEST requests this workflow"
 fi
 
+# mentions NAME: COMMENT addresses NAME, in any case and with ordinary
+# punctuation around it: (@claude ...), **@claude**, "@claude's". An address
+# (x@claude.ai), a longer name (@claude-foo) and a mention in backticks are not.
+mentions() {
+  printf '%s' "$COMMENT" | grep -qiE "(^|[^[:alnum:]_.+%/@\`-])[_]*$1[_]*([^[:alnum:]_./@\`-]|[./-]+([^[:alnum:]_./@\`-]|\$)|\$)"
+}
+
 # RULE 5, the general assistant. Proceeds on a bare mention, and DECLINES
 # the verbs another workflow owns.
 #
@@ -170,7 +177,7 @@ fi
 # drifted: one repo guarded pull_request_review_comment and the other did not.
 # One list, one place; adding a verb is one commit instead of one per repo.
 if [ -n "${MENTION:-}" ]; then
-  printf '%s' "$COMMENT" | grep -qF "$MENTION" || stop "no $MENTION in the body"
+  mentions "$MENTION" || stop "no $MENTION in the body"
   for verb in ${EXCLUDE:-}; do
     if printf '%s' "$COMMENT" | grep -qiE "${MENTION}[[:space:]]+${verb}\b"; then
       stop "reserved command '$verb', another workflow owns it"
@@ -191,11 +198,12 @@ if [ "$EVENT" = "issue_comment" ] && [ -n "${COMMANDS:-}" ]; then
   # RULE 6b, an answer. A plain comment on an issue that is waiting on
   # answers (it carries a label starting with `answer-prefix`) is the answer
   # arriving, so the workflow runs again in mode `answer`. A comment that
-  # mentions @claude is addressed to the assistant, never an answer. The label
+  # mentions @claude is addressed to the assistant, never an answer, and both
+  # rules ask `mentions`, so no comment falls between them. The label
   # is only the payload's hint: the caller re-reads the live state before the
   # agent starts, so a stale label costs a gate run and nothing else.
   if [ -n "${ANSWER_PREFIX:-}" ] \
-     && ! printf '%s' "$COMMENT" | grep -qiF '@claude' \
+     && ! mentions '@claude' \
      && printf '%s' "${LABELS:-}" | grep -qF "\"$ANSWER_PREFIX"; then
     go "a comment on an issue waiting for answers ($ANSWER_PREFIX*)" "answer"
   fi

@@ -792,7 +792,6 @@ jobs:
           PENDING = {
               'pr-iterate.yml/fix':          'not yet split: the push and the hand-off follow the agent',
               'pr-evidence.yml/guide':       'not yet split: the guide is published with the App after the agent',
-              'pr-quiz.yml/generate':        'not yet split: the quiz is published with the App after the agent',
               'claude-assist.yml/assist':    'no App key, but the agent trades OIDC for the Claude App token',
           }
 
@@ -1105,13 +1104,18 @@ jobs:
           from lib import load, uses, D
           bad = []
           MODEL_JOBS = {('pr-evidence.yml', 'guide'), ('pr-quiz.yml', 'generate')}
+          # Follow a job that passed the gate, so they need not ask it again.
+          PUBLISH_JOBS = {('pr-quiz.yml', 'publish')}
           for f in ('pr-evidence.yml', 'pr-quiz.yml'):
               doc = load('.github/workflows/' + f)
               for jid, job in doc['jobs'].items():
                   steps = job.get('steps') or []
                   where = f + ': job ' + jid
                   model = (f, jid) in MODEL_JOBS
-                  if not model and (len(steps) < 2 or 'agent-gate@' not in uses(steps[1])):
+                  if (f, jid) in PUBLISH_JOBS:
+                      if not job.get('needs') or 'needs.' not in str(job.get('if', '')):
+                          bad.append(where + ' publishes without a gated job deciding it')
+                  elif not model and (len(steps) < 2 or 'agent-gate@' not in uses(steps[1])):
                       bad.append(where + ' does not run agent-gate right after runner-report')
                   if model and "needs." not in str(job.get('if', '')):
                       bad.append(where + ' runs a model without a script job deciding it')
@@ -1144,6 +1148,10 @@ jobs:
           agents = [st for st in quiz['generate']['steps'] if 'run-agent@' in uses(st)]
           if len(agents) != 1 or str(agents[0]['with'].get('display-report')) != 'false':
               bad.append("pr-quiz.yml: the generate job's agent does not set display-report: 'false'")
+          # The answers leave generate sealed, or not at all.
+          packs = [st['with'] for st in quiz['generate']['steps'] if 'agent-handoff@' in uses(st)]
+          if [str(w.get('files', '')).split()[:1] for w in packs] != [['quiz.sealed']] or 'PR_QUIZ_KEY' in str(quiz['generate']):
+              bad.append('pr-quiz.yml: generate hands on something other than quiz.sealed, or names PR_QUIZ_KEY')
           grade = quiz['grade']
           for want in ("github.event.sender.type != 'Bot'", "github.event.comment.user.type == 'Bot'", "<!-- dodi-sticky: pr-quiz -->"):
               if want not in str(grade.get('if', '')):
@@ -1959,7 +1967,7 @@ jobs:
               'issue-triage.yml':    'not yet: a refused triage request keeps its label',
               'pr-iterate.yml':      'exempt: agent:iterate is loop state the App removes and re-adds; a refusal must not end the loop',
               'pr-evidence.yml':     'clears in the script job when it serves no guide, and in an always() step of the guide job; a refused request keeps its label',
-              'pr-quiz.yml':         'clears in the plan job when it asks for no questions, and in an always() step of the generate job; a refused request keeps its label',
+              'pr-quiz.yml':         'clears in the plan job when it asks for no questions, and in an always() step of the publish job; a refused request keeps its label',
           }
           bad, shaped = [], set()
           for path in sorted(glob.glob('.github/workflows/*.yml')):

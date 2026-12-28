@@ -13,7 +13,7 @@
 # model's transcript is kept out of the job summary. The comment's state is
 # signed with the same key, so a hand edit to it is detected and undone.
 #
-# Three jobs:
+# Four jobs:
 #   plan      scripts, on a pull request event: whether this event asks for
 #             questions. A push or an edit never does; when the change since
 #             the questions is substantive (more than ~30 lines outside tests
@@ -21,12 +21,14 @@
 #             head and leaves it there, so a run of pushes costs no model.
 #   generate  a model, on ready for review, an opened ready pull request, a
 #             review request or the `agent:quiz` label (pr-evidence applies it
-#             when pr-ready posts a new smoke report): writes the questions; a
-#             script renders them as task lists, one group of four per
-#             question, and the App writes the comment, mentioning the review
-#             team. It runs on the runner plan picked, and not at all when the
-#             comment changed since plan read it: another run already wrote
-#             questions.
+#             when pr-ready posts a new smoke report): writes the questions
+#             and hands them on sealed, since they hold the answers. It runs
+#             on the runner plan picked, and not at all when the comment
+#             changed since plan read it: another run already wrote questions.
+#   publish   scripts, after generate: renders the questions as task lists, one
+#             group of four per question, and the App writes the comment,
+#             mentioning the review team. It runs no agent and holds the quiz
+#             key and the App key, which generate does not.
 #   grade     scripts, on a person's edit of the comment, from the default
 #             branch and with no checkout at all. A reviewer ticks one option
 #             per question, then Submit; ticking options grades nothing. The
@@ -70,7 +72,7 @@ on:
     outputs:
       status:
         description: 'The quiz status after this run: absent, open, failed, passed, regenerating, walkthrough, walkthrough-done'
-        value: ${{ jobs.grade.outputs.status || jobs.generate.outputs.status || jobs.plan.outputs.status }}
+        value: ${{ jobs.grade.outputs.status || jobs.publish.outputs.status || jobs.plan.outputs.status }}
 
 # Every job grants its own.
 permissions: {}
@@ -107,8 +109,9 @@ jobs:
       count:    ${{ steps.plan.outputs.count }}
       team:     ${{ steps.team.outputs.team }}
       state:    ${{ steps.read.outputs.state }}
-      id:       ${{ steps.existing.outputs.id }}
       seen:     ${{ steps.seen.outputs.digest }}
+      seal-key: ${{ steps.seal.outputs.seal-key }}
+      at:       ${{ steps.seal.outputs.at }}
       tree:     ${{ steps.tree.outputs.tree }}
       runner:   ${{ steps.pick.outputs.runner }}
     steps:
@@ -249,6 +252,14 @@ jobs:
           weight: ${{ inputs.runner-weight }}
           labels: ${{ inputs.runner-labels }}
 
+      # What generate seals the questions to: a public key for this run alone.
+      - id: seal
+        if: steps.go.outputs.action == 'generate'
+        uses: dodi-smart/.github/actions/pr-quiz@v1
+        with:
+          command: seal-key
+          key:     ${{ secrets.PR_QUIZ_KEY }}
+
       # Stale: the comment says it is outdated for this head and waits for an
       # event that asks for new questions. Nothing is requested here.
       - id: stale
@@ -303,15 +314,27 @@ jobs:
       pull-requests: read
       issues: read
     outputs:
-      status: ${{ steps.render.outputs.status }}
+      go: ${{ steps.fresh.outputs.go }}
     steps:
       - uses: dodi-smart/.github/actions/runner-report@v1
         with:
           selector: ${{ needs.plan.outputs.runner }}
 
       # Generations queue behind each other, and a ready for review and the
-      # review request it causes can both ask. The comment changed since plan
-      # read it means another run wrote questions: this one stands down.
+      # review request it causes can both ask. One that queued starts as soon as
+      # the one before it stops writing questions, which is before its publish
+      # job posts them, so it gives that job a moment. One that did not queue
+      # does not wait.
+      - name: Let the run before this one post
+        if: github.event.action != 'labeled'
+        env:
+          AT: ${{ needs.plan.outputs.at }}
+        run: |
+          queued=$(( $(date +%s) - AT ))
+          if [ "$queued" -gt 90 ]; then echo "queued for ${queued}s; waiting 60s"; sleep 60; fi
+
+      # The comment changed since plan read it means another run wrote
+      # questions: this one stands down.
       - id: current
         uses: dodi-smart/.github/actions/sticky-comment@v1
         with:
@@ -339,8 +362,8 @@ jobs:
           persist-credentials: false
 
       # The transcript stays out of the job summary (`display-report`), because
-      # the model writes the right answers. The file it writes is read once by
-      # the render step and deleted.
+      # the model writes the right answers. The file it writes is sealed by the
+      # next step and deleted.
       - id: agent
         if: steps.fresh.outputs.go == 'true'
         uses: dodi-smart/.github/actions/run-agent@v1
@@ -392,6 +415,89 @@ jobs:
           report-valid:    '(.questions | type) == "array"'
           report-fallback: '{"questions": []}'
 
+      # The answers are in clear in that file and in the transcript: both go
+      # before anything else runs. Only publish can open the sealed file.
+      - id: seal
+        if: ${{ !cancelled() && steps.fresh.outputs.go == 'true' }}
+        uses: dodi-smart/.github/actions/pr-quiz@v1
+        with:
+          command:        seal
+          seal-key:       ${{ needs.plan.outputs.seal-key }}
+          questions-path: ${{ runner.temp }}/agent-out/quiz.json
+          sealed-path:    ${{ runner.temp }}/quiz-out/quiz.sealed
+      - if: always()
+        env:
+          RAN: ${{ steps.agent.outputs.execution-file }}
+        run: rm -f "$RUNNER_TEMP/agent-out/quiz.json" ${RAN:+"$RAN"}
+
+      - if: ${{ !cancelled() && steps.fresh.outputs.go == 'true' }}
+        uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:    pack
+          name:       pr-quiz-questions
+          files-only: 'true'
+          dir:        ${{ runner.temp }}/quiz-out
+          files:      quiz.sealed 131072
+
+  # Renders and writes the quiz. This job holds the App key and the quiz key,
+  # so it runs no agent and has no checkout, and what it takes in is untrusted:
+  # render keeps only questions of the right shape, cleaned to one line each.
+  publish:
+    needs: [plan, generate]
+    if: ${{ !cancelled() && needs.plan.outputs.action == 'generate' && (needs.generate.outputs.go == 'true' || needs.generate.result != 'success') }}
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    concurrency:
+      group: pr-quiz-publish-${{ github.repository }}-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    outputs:
+      status: ${{ steps.render.outputs.status }}
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+
+      # The agent's job may have been the last one on this runner.
+      - uses: dodi-smart/.github/actions/fresh-git@v1
+
+      - uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:    intake
+          name:       pr-quiz-questions
+          files-only: 'true'
+          dir:        ${{ runner.temp }}/quiz-in
+          files:      quiz.sealed 131072
+
+      - id: app
+        uses: dodi-smart/.github/actions/app-token@v1
+        with:
+          client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permissions: issues:write pull-requests:write statuses:write
+
+      # The comment as it is now. When it is not the one plan read, another run
+      # wrote questions while this one's model ran, and they stand.
+      - id: current
+        uses: dodi-smart/.github/actions/sticky-comment@v1
+        with:
+          key:       pr-quiz
+          read:      'true'
+          number:    ${{ github.event.pull_request.number }}
+          body-file: ${{ runner.temp }}/quiz-now.md
+      - id: fresh
+        env:
+          BODY:   ${{ runner.temp }}/quiz-now.md
+          SEEN:   ${{ needs.plan.outputs.seen }}
+          ACTION: ${{ github.event.action }}
+        run: |
+          now=$( { cat "$BODY" 2>/dev/null || true; } | tr -d '\r' | sha256sum | cut -c1-16)
+          if [ "$now" = "$SEEN" ] || [ "$ACTION" = labeled ]; then echo "go=true" >> "$GITHUB_OUTPUT"
+          else echo "the quiz comment changed while the questions were written: another run's stand"; fi
+
       - id: size
         if: steps.fresh.outputs.go == 'true'
         uses: dodi-smart/.github/actions/pr-evidence@v1
@@ -404,7 +510,7 @@ jobs:
         with:
           command:        render
           key:            ${{ secrets.PR_QUIZ_KEY }}
-          questions-path: ${{ runner.temp }}/agent-out/quiz.json
+          sealed-path:    ${{ runner.temp }}/quiz-in/quiz.sealed
           level:          ${{ needs.plan.outputs.level }}
           count:          ${{ needs.plan.outputs.count }}
           head-sha:       ${{ github.event.pull_request.head.sha }}
@@ -413,25 +519,10 @@ jobs:
           team:           ${{ needs.plan.outputs.team }}
           state:          ${{ needs.plan.outputs.state }}
 
-      # The answers are in clear in that file and in the transcript: both go
-      # before anything else runs.
-      - if: always()
-        env:
-          RAN: ${{ steps.agent.outputs.execution-file }}
-        run: rm -f "$RUNNER_TEMP/agent-out/quiz.json" ${RAN:+"$RAN"}
-
       - if: steps.render.outcome == 'success' && steps.render.outputs.ok != 'true'
         env:
-          WHY: ${{ steps.render.outputs.why || steps.agent.outputs.why }}
-        run: echo "::warning title=No quiz written::$WHY. Apply agent:quiz to try again."
-
-      - id: app
-        if: always() && steps.agent.outcome != 'cancelled'
-        uses: dodi-smart/.github/actions/app-token@v1
-        with:
-          client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
-          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-          permissions: issues:write pull-requests:write statuses:write
+          WHY: ${{ steps.render.outputs.why }}
+        run: echo "::warning title=No quiz written::$WHY. The generate job says more. Apply agent:quiz to try again."
 
       - id: write
         if: steps.app.outputs.token != '' && steps.render.outputs.ok == 'true'
@@ -439,7 +530,7 @@ jobs:
         with:
           key:       pr-quiz
           author:    ${{ steps.app.outputs.app-slug }}
-          id:        ${{ needs.plan.outputs.id }}
+          id:        ${{ steps.current.outputs.id }}
           body-file: ${{ steps.render.outputs.body-path }}
           number:    ${{ github.event.pull_request.number }}
           token:     ${{ steps.app.outputs.token }}

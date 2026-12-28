@@ -43,7 +43,9 @@
 #   quiz.sh post-record         (HEAD_SHA, DIGEST, GH_TOKEN) -> posts `quiz / record`; never fails the run
 #   quiz.sh read                (BODY_PATH, KEY, REPO, PR, APP_LOGIN) -> the verified and recorded state, or {"status": "absent"|"invalid"}
 #   quiz.sh plan                (EVENT_ACTION, LABEL, DRAFT, LEVEL, RISK, STATE, SUBSTANTIVE) -> action
-#   quiz.sh render              (QUESTIONS_PATH, STATE, ...) -> a new quiz: state and body
+#   quiz.sh render              (SEALED_PATH, STATE, ...) -> a new quiz: state and body
+#   quiz.sh seal-key            (KEY, REPO, PR, RUN_ID) -> the public key the questions are sealed to
+#   quiz.sh seal                (QUESTIONS_PATH, SEAL_KEY, SEALED_PATH) -> the questions, sealed; the clear file is deleted
 #   quiz.sh stale               (STATE, REASON, BODY_PATH) -> the quiz marked for new questions
 #   quiz.sh grade               (COMMENT_ID | COMMENT_NODE_ID, AUTHOR, PROPERTIES, ...) -> the comment graded from its history
 #
@@ -334,16 +336,20 @@ plan() {
 # {"questions": [{"q", "correct", "wrong": [3]}]}; it is read once and the
 # caller deletes it. STATE (the previous one, verified, may be empty) carries the counters.
 render() {
-  : "${QUESTIONS_PATH:?}" "${REPO:?}" "${PR:?}" "${LEVEL:?}" "${HEAD_SHA:?}"
+  : "${SEALED_PATH:?}" "${REPO:?}" "${PR:?}" "${LEVEL:?}" "${HEAD_SHA:?}"
   local n prev qs i q correct pos letter nonce mac opts state gen failregen w j t
   n="${COUNT:-$(count "$LEVEL" "${RISK:-}")}"
   [ "$n" -gt 0 ] || { echo "::error::quiz: no questions at $LEVEL"; exit 1; }
   prev="${STATE:-}"; [ -n "$prev" ] || prev='{}'
+  # Opened into a pipe, so the answers are never in a file here.
+  if ! t=$(SEAL_CONTEXT="$(seal_context)" node "$HERE/seal.cjs" open "$SEALED_PATH"); then
+    out ok false; out why "the model's job handed no readable questions on"; echo "quiz: nothing to read"; return 0
+  fi
   # The model's file, validated: enough questions, each with one right and
   # three distinct wrong options, all cleaned to one safe line.
   qs=$(jq -c "$CLEAN"'[(.questions // [])[] | select(type == "object")
                | {q: (.q // "" | clean), correct: (.correct // "" | clean), wrong: ((.wrong // []) | map(clean) | map(select(length > 0)))}
-               | select((.q | length) > 0 and (.correct | length) > 0 and (.wrong | length) >= 3)]' "$QUESTIONS_PATH" 2>/dev/null) || qs='[]'
+               | select((.q | length) > 0 and (.correct | length) > 0 and (.wrong | length) >= 3)]' <<<"$t" 2>/dev/null) || qs='[]'
   if [ "$(jq length <<<"$qs")" -lt "$n" ]; then
     out ok false; out why "the model wrote $(jq length <<<"$qs") usable question(s), $n needed"
     echo "quiz: too few usable questions"; return 0
@@ -379,6 +385,24 @@ render() {
   out ok true; out why ''
   emit "$state"
   echo "quiz: generation $gen, $n questions"
+}
+
+# The questions travel sealed for one run: see seal.cjs.
+seal_context() { printf '%s' "${REPO:?}#${PR:?}|${RUN_ID:?}"; }
+seal_key() {
+  local k
+  k=$(SEAL_CONTEXT="$(seal_context)" node "$HERE/seal.cjs" key)
+  out seal-key "$k"
+  out at "$(date +%s)"
+}
+# In the job that ran the model. Without a questions file nothing is handed on,
+# which render reports.
+seal() {
+  : "${QUESTIONS_PATH:?}" "${SEAL_KEY:?}" "${SEALED_PATH:?}"
+  mkdir -p "$(dirname "$SEALED_PATH")"; rm -f "$SEALED_PATH"
+  [ -s "$QUESTIONS_PATH" ] || { echo "quiz: no questions file"; return 0; }
+  if SEAL_TO="$SEAL_KEY" node "$HERE/seal.cjs" seal "$QUESTIONS_PATH" "$SEALED_PATH"; then echo "quiz: questions sealed"; fi
+  rm -f "$QUESTIONS_PATH"
 }
 
 # stale: the quiz is outdated for HEAD_SHA, for REASON, and waits for an
@@ -545,6 +569,8 @@ case "${1:-}" in
   post-record) post_record ;;
   plan)   plan ;;
   render) render ;;
+  seal-key) seal_key ;;
+  seal)   seal ;;
   stale)  stale ;;
   grade)  grade ;;
   *) echo "usage: quiz.sh hmac|count|post-record|read|plan|render|stale|grade" >&2; exit 2 ;;

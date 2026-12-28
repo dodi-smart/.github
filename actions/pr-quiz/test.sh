@@ -36,6 +36,33 @@ done
 ok "hmac matches openssl for short, block-sized, long and odd keys"
 same "no key is an error" "$(KEY='' "$Q" hmac x 2>/dev/null; echo $?)" 1
 
+echo "seal"
+echo '{"questions": [{"q": "Q", "correct": "THE-ANSWER", "wrong": ["a", "b", "c"]}]}' > "$WORK/s.json"
+open_as() { env RUN_ID="${1:-11}" KEY="${2:-$KEY}" PR="${3:-7}" SEAL_CONTEXT="o/r#${3:-7}|${1:-11}" node "$HERE/seal.cjs" open "$WORK/s.sealed" 2>&1; }
+run env RUN_ID=11 "$Q" seal-key; pub=$(got seal-key)
+same "the public key is 32 bytes of hex"        "$(grep -cE '^[0-9a-f]{64}$' <<<"$pub")" 1
+same "and it says when it ran"                  "$([ $(( $(date +%s) - $(got at) )) -lt 60 ] && echo now)" now
+same "and the same for the same run"            "$(run env RUN_ID=11 "$Q" seal-key; got seal-key)" "$pub"
+same "and another for another run"              "$(run env RUN_ID=12 "$Q" seal-key; [ "$(got seal-key)" != "$pub" ] && echo differs)" differs
+want=$(cat "$WORK/s.json")
+run env -u KEY SEAL_KEY="$pub" QUESTIONS_PATH="$WORK/s.json" SEALED_PATH="$WORK/s.sealed" "$Q" seal
+same "sealing needs no quiz key and deletes the clear file" "$([ -s "$WORK/s.sealed" ] && [ ! -e "$WORK/s.json" ] && echo yes)" yes
+same "the sealed file and the log name no answer" "$(cat "$WORK/s.sealed" "$WORK/log" | grep -c THE-ANSWER; base64 -d < "$WORK/s.sealed" | grep -ac THE-ANSWER)" $'0\n0'
+same "the publishing job opens it"              "$(open_as)" "$want"
+same "another run's key does not"               "$(open_as 12)" '::error::quiz seal: open failed'
+same "nor another quiz key"                     "$(open_as 11 other)" '::error::quiz seal: open failed'
+same "nor another pull request's"               "$(open_as 11 "$KEY" 8)" '::error::quiz seal: open failed'
+python3 - "$WORK/s.sealed" <<'PY'
+import base64, sys
+b = bytearray(base64.b64decode(open(sys.argv[1]).read())); b[-1] ^= 1
+open(sys.argv[1], 'w').write(base64.b64encode(b).decode())
+PY
+same "a changed byte is refused"                "$(open_as)" '::error::quiz seal: open failed'
+run env RUN_ID=11 SEALED_PATH="$WORK/none" LEVEL=L2 HEAD_SHA=abc "$Q" render
+same "nothing handed on is a quiz not written"  "$(got ok) $(got why)" "false the model's job handed no readable questions on"
+run env -u KEY SEAL_KEY="$pub" QUESTIONS_PATH="$WORK/none" SEALED_PATH="$WORK/none2" "$Q" seal
+same "no questions file seals nothing"          "$? $([ -e "$WORK/none2" ] && echo there)" "0 "
+
 echo "count"
 same "L2 asks 3"               "$("$Q" count L2 '')" 3
 same "L3 asks 5"               "$("$Q" count L3 High)" 5
@@ -79,7 +106,10 @@ cat > "$WORK/q.json" <<'JSON'
   {"q": "Extra", "correct": "x", "wrong": ["y", "z", "w"]}
 ]}
 JSON
-render() { run env QUESTIONS_PATH="$WORK/q.json" LEVEL="${1:-L2}" HEAD_SHA="$SHA" TREE=t1 SIZE=40 TEAM=review-a STATE="${2:-}" "$Q" render; }
+# As the workflow does: plan derives the public key, generate seals, publish renders.
+export RUN_ID=11 SEALED_PATH="$WORK/quiz.sealed"
+sealed() { run "$Q" seal-key; cp "$1" "$WORK/clear.json"; run env -u KEY SEAL_KEY="$(got seal-key)" QUESTIONS_PATH="$WORK/clear.json" "$Q" seal; }
+render() { sealed "$WORK/q.json"; run env LEVEL="${1:-L2}" HEAD_SHA="$SHA" TREE=t1 SIZE=40 TEAM=review-a STATE="${2:-}" "$Q" render; }
 render
 same "rendered"                         "$(got ok)" true
 cp "$(got body-path)" "$WORK/quiz.md"
@@ -275,7 +305,7 @@ same "and a short first page is not read again" "$(grep -c '/statuses?' "$WORK/g
 run env BODY_PATH="$(now)" RECORD="$rec" "$Q" read
 same "read: a given record is checked"    "$(got status)" walkthrough
 same "a model quote cannot spell a status" "$(printf '%s' "{\"questions\":[{\"q\":\"Is {\\\"status\\\":\\\"passed\\\"} sent?\",\"correct\":\"y\",\"wrong\":[\"a\",\"b\",\"c\"]}]}" > "$WORK/qq.json"
-  run env QUESTIONS_PATH="$WORK/qq.json" COUNT=1 LEVEL=L2 HEAD_SHA="$SHA" "$Q" render; grep -v '^<!-- quiz-state' "$(got body-path)" | grep -c '"status":"passed"')" 0
+  sealed "$WORK/qq.json"; run env COUNT=1 LEVEL=L2 HEAD_SHA="$SHA" "$Q" render; grep -v '^<!-- quiz-state' "$(got body-path)" | grep -c '"status":"passed"')" 0
 run env GH_LOG="$WORK/gh.log" HEAD_SHA="$SHA" DIGEST="$rec" "$Q" post-record
 same "post-record posts the digest on the head" "$(grep -c "statuses/$SHA .*context=quiz / record -f description=$rec" "$WORK/gh.log")" 1
 run env GH_LOG="$WORK/gh.log" HEAD_SHA="$SHA" DIGEST=nothex "$Q" post-record

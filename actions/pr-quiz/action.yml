@@ -6,10 +6,10 @@ description: Plan, render, grade or read the review quiz, whose answer key is an
 
 inputs:
   command:
-    description: 'plan | render | stale | grade | read | post-record (see quiz.sh)'
+    description: 'plan | seal-key | seal | render | stale | grade | read | post-record (see quiz.sh)'
     required: true
   key:
-    description: 'secrets.PR_QUIZ_KEY. Needed by render, grade and read; never printed.'
+    description: 'secrets.PR_QUIZ_KEY. Needed by seal-key, render, grade and read; never printed. Never given to seal, which runs beside the model.'
     default: ''
   repository: { description: 'owner/repo', default: '${{ github.repository }}' }
   number:     { description: 'Pull request number', default: '${{ github.event.pull_request.number || github.event.issue.number }}' }
@@ -20,7 +20,9 @@ inputs:
   draft:      { description: 'github.event.pull_request.draft (plan)', default: 'false' }
   state:      { description: 'A verified state, from read (plan, stale; render takes it as the previous one)', default: '' }
   substantive: { description: "actions/pr-evidence substantive's output (plan)", default: '' }
-  questions-path: { description: "The model's questions file; the caller deletes it after (render)", default: '' }
+  questions-path: { description: "The model's questions file, deleted once sealed (seal)", default: '' }
+  seal-key:   { description: 'The public key from seal-key (seal)', default: '' }
+  sealed-path: { description: 'The sealed questions: written by seal, read by render', default: '' }
   count:      { description: 'Questions wanted; empty takes the level and risk (render)', default: '' }
   head-sha:   { description: 'The head the questions are for (render), the head they are outdated for (stale), the head to post the record on (post-record)', default: '' }
   digest:     { description: "The body's record, from render, stale or grade (post-record)", default: '' }
@@ -39,6 +41,8 @@ inputs:
 
 outputs:
   action:     { description: 'plan: generate | stale | none', value: '${{ steps.run.outputs.action }}' }
+  seal-key:   { description: 'seal-key: the public key the questions are sealed to', value: '${{ steps.run.outputs.seal-key }}' }
+  at:         { description: 'seal-key: when it ran, in epoch seconds', value: '${{ steps.run.outputs.at }}' }
   count:      { description: 'plan: questions for the level', value: '${{ steps.run.outputs.count }}' }
   reason:     { description: 'plan: why', value: '${{ steps.run.outputs.reason }}' }
   ok:         { description: 'render: "true" when the questions were usable', value: '${{ steps.run.outputs.ok }}' }
@@ -70,6 +74,9 @@ runs:
         STATE:    ${{ inputs.state }}
         SUBSTANTIVE: ${{ inputs.substantive }}
         QUESTIONS_PATH: ${{ inputs.questions-path }}
+        SEAL_KEY: ${{ inputs.seal-key }}
+        SEALED_PATH: ${{ inputs.sealed-path }}
+        RUN_ID:   ${{ github.run_id }}
         COUNT:    ${{ inputs.count }}
         HEAD_SHA: ${{ inputs.head-sha }}
         TREE:     ${{ inputs.head-tree }}

@@ -74,8 +74,17 @@ on:
       AGENT_ENV_SECRET:        { required: false }   # KEY=VALUE lines for the agent alone
 
 # One triage per issue. A second request supersedes the first rather than racing it.
+# A run joins the group before the gate has read its comment, so a comment for the
+# assistant would cancel a triage and then stop at the gate, with nothing to start
+# the triage again. A comment that has `@claude` and none of the gate's `commands`
+# gets a group of its own. An answer that quotes a mention does too: the gate lets
+# it through, and it runs beside a triage rather than in place of it.
 concurrency:
-  group: triage-${{ github.repository }}-${{ inputs.issue-number || github.event.issue.number }}
+  group: >-
+    triage-${{ github.repository }}-${{ inputs.issue-number || github.event.issue.number }}${{
+    github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')
+    && !contains(github.event.comment.body, '@claude triage') && !contains(github.event.comment.body, '@claude plan')
+    && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 # Every job grants its own, so one added later starts with nothing.

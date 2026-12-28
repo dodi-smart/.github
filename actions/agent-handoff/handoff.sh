@@ -7,6 +7,10 @@
 #           Files land in DIR, emptied first; commits as refs/handoff/NAME,
 #           dropped first, so an earlier run's never passes for this one's.
 #
+# FILES_ONLY=true hands on the files alone and runs no git, for an agent that
+# commits nothing and a publishing job with no checkout. A bundle found in such
+# a hand-off is not read.
+#
 # Intake drops a file that is missing from FILES, is not a regular file or is
 # over its size, with a warning: it then reads as one the agent never wrote. It
 # refuses the commits as a whole (`refused` says why, no ref is left) when the
@@ -29,6 +33,7 @@ BUNDLE="$HANDOFF/commits.bundle"
 MAX_BUNDLE="${MAX_BUNDLE:-104857600}"
 REF="refs/handoff/$NAME"
 
+files_only() { [ "${FILES_ONLY:-}" = true ]; }
 regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
 
 # take FROM TO: the FILES of one directory into the other, and nothing else.
@@ -54,6 +59,7 @@ pack() {
   local n
   fresh "$HANDOFF"
   take "${DIR:-}" "$HANDOFF"
+  if files_only; then out "commits=0"; echo "files handed on"; return 0; fi
   isolate_checkout
   n=$(git rev-list --count "$BASE_SHA..HEAD")
   if [ "$n" -gt 0 ]; then
@@ -79,6 +85,7 @@ intake() {
   # Nothing arrived is told apart from an agent that committed nothing.
   out "received=$([ -n "$(ls -A "$HANDOFF" 2>/dev/null)" ] && echo true || echo false)"
   [ -z "${DIR:-}" ] || { fresh "$DIR"; take "$HANDOFF" "$DIR"; }
+  if files_only; then out "commits=0"; return 0; fi
   isolate_checkout
   git update-ref -d "$REF"
   if [ ! -e "$BUNDLE" ] && [ ! -L "$BUNDLE" ]; then out "commits=0"; echo "no commits handed on"; return 0; fi

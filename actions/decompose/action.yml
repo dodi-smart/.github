@@ -12,9 +12,9 @@ inputs:
     default: ${{ github.token }}
   proposer:
     description: >-
-      The exact login triage comments as. Only its ```children block, or one
-      from a person with write access, is filed; any other bot's is ignored.
-      Empty trusts no bot.
+      One more bot login whose ```children block is filed, beside triage's own
+      (a comment this org's App posted through triage-apply) and a person's with
+      write access. Any other bot's is ignored. Empty trusts no bot.
     default: 'claude[bot]'
   dry-run:
     description: '"true" prints what would be created and writes nothing'

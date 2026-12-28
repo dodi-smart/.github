@@ -1,3 +1,9 @@
+## [1.70.0](https://github.com/dodi-smart/.github/compare/v1.69.9...v1.70.0) (2026-12-28)
+
+### ✨ Features
+
+* **pick-model,run-agent:** run agents on Opus 5.6 and Sonnet 5.6 ([6037ae2](https://github.com/dodi-smart/.github/commit/6037ae2a4738d998a0f636f041ce9b4a33efd223))
+
 ## [1.69.9](https://github.com/dodi-smart/.github/compare/v1.69.8...v1.69.9) (2026-12-28)
 
 ### 🐛 Bug Fixes

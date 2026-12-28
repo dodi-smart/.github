@@ -1,3 +1,13 @@
+## [1.69.8](https://github.com/dodi-smart/.github/compare/v1.69.7...v1.69.8) (2026-12-28)
+
+### 🐛 Bug Fixes
+
+* **claude-assist:** post the reply from a job of its own ([e88b115](https://github.com/dodi-smart/.github/commit/e88b11518ed57c733cd904576eb6cecf01266b1d)), references [#293](https://github.com/dodi-smart/.github/issues/293)
+* **issue-triage:** write the triage from a job of its own ([532c39f](https://github.com/dodi-smart/.github/commit/532c39fcd02fca67eec741a9ee2bea5b7490ae84)), references [#293](https://github.com/dodi-smart/.github/issues/293)
+* **pr-evidence:** publish the review guide from a job of its own ([7c31f73](https://github.com/dodi-smart/.github/commit/7c31f73f3f81292f5c3cb9bbaed2600bb3040709)), references [#293](https://github.com/dodi-smart/.github/issues/293)
+* **pr-iterate:** push a fix round from a job of its own ([a153a8c](https://github.com/dodi-smart/.github/commit/a153a8c0b9af7365c029c07f40d70ccc0179f1b8)), references [#293](https://github.com/dodi-smart/.github/issues/293)
+* **pr-quiz:** publish the questions from a job of their own ([1ff98ae](https://github.com/dodi-smart/.github/commit/1ff98ae8dfe4f74800b290c3acfc545ada863c5a)), references [#293](https://github.com/dodi-smart/.github/issues/293)
+
 ## [1.69.7](https://github.com/dodi-smart/.github/compare/v1.69.6...v1.69.7) (2026-12-27)
 
 ### 🐛 Bug Fixes

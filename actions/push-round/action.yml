@@ -45,6 +45,8 @@ runs:
       shell: bash
       env:
         BASE_SHA: ${{ inputs.base-sha }}
+        HEAD_REF: ${{ inputs.head-ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         ROUNDS: ${{ inputs.rounds }}
         MAX_ROUNDS: ${{ inputs.max-rounds }}
         ALLOWED: ${{ inputs.allowed }}

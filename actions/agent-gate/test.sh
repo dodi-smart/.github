@@ -55,6 +55,10 @@ answer true  "plain comment, needs:customer on it"  '["needs:customer"]' 'They w
 answer false "plain comment, no needs:* label"      '["area:web"]'       'They want it weekly, not daily.'
 answer false "no-touch beats an answer"             '["agent:no-touch","needs:info"]' 'Here is the answer.'
 answer false "@claude <other> is not an answer"     '["needs:info"]'     '@claude what does this mean?'
+answer false "nor is one in brackets"              '["needs:info"]'     'Weekly. (@claude can you check this?)'
+answer true  "an answer with an address in it"     '["needs:info"]'     'Ask someone@claude.ai, they know.'
+# shellcheck disable=SC2016  # the backticks are the text
+answer true  "an answer that quotes a mention"     '["needs:info"]'     'I typed `@claude` and nothing happened.'
 answer true  "@claude triage still wins as triage"  '["needs:info"]'     '@claude triage'
 case_ false "answer-prefix unset: plain comment stops" '["needs:info"]' issue_comment created '' agent:triage alice false 'Here is the answer.' 'triage plan' allow false ''
 mode_of() { grep '^mode=' "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2; }
@@ -98,6 +102,19 @@ assist false "@claude triage  (triage owns it)" '@claude triage this please'
 assist false "@claude plan    (triage owns it)" 'hey @claude plan it out'
 assist false "@claude implement (implement owns it)" '@claude implement the plan'
 assist false "comment with no mention"          'just a normal comment'
+assist true  "a mention before punctuation"     $'Thanks.\n@claude, why?'
+assist true  "a mention at the end"             'what about this, @claude'
+assist true  "a mention in brackets"            '(@claude can you check this?)'
+assist true  "a bold mention"                   '**@claude** please look'
+assist true  "a mention in italics"             '_@claude_ please look'
+assist true  "a mention closing a sentence"     'over to you, @claude.'
+assist true  "a mention in another case"        '@Claude please look'
+assist false "a domain on its own"              'the docs are at @claude.ai'
+assist false "an address in brackets"           '(someone@claude.ai)'
+assist false "an address"                       'mail someone@claude.ai'
+# shellcheck disable=SC2016  # the backticks are the text
+assist false "a quoted mention"                 'type `@claude` to ask'
+assist false "a longer name"                    '@claude-foo have a look'
 case_ false "no-touch + @claude free-form"      '["agent:no-touch"]' issue_comment created '' '' alice false '@claude help' '' allow false '' '@claude' 'triage plan implement'
 
 echo "== events allow-list (issue-triage shape) =="

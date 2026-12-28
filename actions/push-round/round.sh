@@ -24,6 +24,8 @@
 #
 # A round is refused, never forced, when:
 #   - ALLOWED is not true (the caller's own precondition, DENIED_WHY says why)
+#   - HEAD_REF is the default branch, main, master or develop: the App bypasses
+#     the rulesets there, so nothing else would stop the push
 #   - the round cap is reached
 #   - a commit carries an author outside AGENT_EMAILS
 #   - the range holds a merge commit (a soft reset across one would squash the
@@ -93,6 +95,10 @@ check() {
   out ready=false
   if [ "$(git rev-list --count "$BASE_SHA..HEAD")" = 0 ]; then echo "no commits"; exit 0; fi
   [ "${ALLOWED:-}" = true ] || refuse precondition "${DENIED_WHY:-the caller precondition was not met}"
+  case "$HEAD_REF" in
+    "${DEFAULT_BRANCH:-main}"|main|master|develop)
+      refuse precondition "$HEAD_REF is a long-lived branch, and it changes only through a pull request" ;;
+  esac
   [ "$ROUNDS" -lt "${MAX_ROUNDS:-2}" ] || refuse cap "round cap of ${MAX_ROUNDS:-2} reached"
   local fp=''
   if [ "${MERGE:-}" = true ]; then

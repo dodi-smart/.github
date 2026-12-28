@@ -40,14 +40,15 @@
       ]
     },
     {
-      "description": "The osv-scanner, syft and cdxgen versions actions/dependency-check and actions/sbom install: a renovate marker comment, then the pinned version on the next line",
+      "description": "The osv-scanner, syft, cdxgen and Claude Code versions actions/dependency-check, actions/sbom and actions/run-agent install: a renovate marker comment, then the pinned version on the next line",
       "customType": "regex",
       "managerFilePatterns": [
         "/^actions/dependency-check/install\\.sh$/",
-        "/^actions/sbom/install\\.sh$/"
+        "/^actions/sbom/install\\.sh$/",
+        "/^actions/run-agent/claude-code\\.sh$/"
       ],
       "matchStrings": [
-        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\n(?:OSV_SCANNER|SYFT|CDXGEN)_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)\\n"
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)\\n(?:OSV_SCANNER|SYFT|CDXGEN|CLAUDE_CODE)_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)\\n"
       ],
       "extractVersionTemplate": "^v?(?<version>.+)$"
     }
@@ -63,14 +64,15 @@
       "semanticCommitScope": "self-test"
     },
     {
-      "description": "Each of these is what a shared workflow or action runs for callers (migration-lint, the deploy workflow, the react-doctor scan, dependency-check, sbom), so a bump releases like any chore(deps), unlike the other custom.regex pins",
+      "description": "Each of these is what a shared workflow or action runs for callers (migration-lint, the deploy workflow, the react-doctor scan, dependency-check, sbom, run-agent), so a bump releases like any chore(deps), unlike the other custom.regex pins",
       "matchDepNames": [
         "sbdchd/squawk",
         "firebase-tools",
         "react-doctor",
         "google/osv-scanner",
         "anchore/syft",
-        "CycloneDX/cdxgen"
+        "CycloneDX/cdxgen",
+        "@anthropic-ai/claude-code"
       ],
       "semanticCommitType": "chore",
       "semanticCommitScope": "deps"

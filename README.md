@@ -1643,7 +1643,12 @@ A run that cannot be priced either way, or that failed before it left a result,
 still writes the notice, with `cost=?` and `priced=none`: it is counted as
 unpriced, never as free. Prices are API list prices, so on a subscription login
 they are what the run would have cost, not what was billed. A model bump in
-`pick.sh` adds its row to `prices.tsv`; `run-agent/test.sh` fails otherwise.
+`pick.sh` adds its row to `prices.tsv`; `pick-model/test.sh` fails otherwise.
+
+The model also needs a Claude Code version that knows it. An older one still runs
+it, green, but at high effort and with output capped at 32K tokens. So run-agent
+installs the version pinned in `actions/run-agent/claude-code.sh` and does not
+wait for claude-code-action's own pin. Renovate keeps it current.
 
 The agent session runs with every hook off (see run-agent's header), so a
 time-capture tool wired through a repository's own hooks records nothing in

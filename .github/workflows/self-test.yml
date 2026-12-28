@@ -1376,6 +1376,7 @@ jobs:
               'actions/dependency-check/install.sh': 'google/osv-scanner',
               'actions/sbom/install.sh': 'anchore/syft',
               'actions/migration-lint/install.sh': 'sbdchd/squawk',
+              'actions/run-agent/claude-code.sh': '@anthropic-ai/claude-code',
               'actions/react-doctor/action.yml': 'react-doctor',
               '.github/workflows/react-doctor.yml': 'react-doctor',
               '.github/workflows/android-deploy.yml': 'firebase-tools',

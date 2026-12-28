@@ -4,8 +4,9 @@
 # $GITHUB_OUTPUT. run-agent calls it before every agent run.
 #
 # The model ids live here and nowhere else, their prices in prices.tsv beside
-# this file. A model bump is one line below plus its price row, and
-# self-test fails any workflow that names an id itself.
+# this file. A model bump is one line below plus its price row, on a Claude
+# Code version that knows the model (run-agent/claude-code.sh). self-test fails
+# any workflow that names an id itself.
 #
 # Reads STAGE, EFFORT, PRIORITY, RISK, SEVERITY (the issue fields, empty when
 # unknown), SIGNALS (space-separated facts the gate passes as it has them: red,
@@ -20,8 +21,8 @@ set -euo pipefail
 
 : "${GITHUB_OUTPUT:=/dev/stdout}"
 
-OPUS='claude-opus-5-5'
-SONNET='claude-sonnet-5-5'
+OPUS='claude-opus-5-6'
+SONNET='claude-sonnet-5-6'
 HAIKU='claude-haiku-5-5'
 
 lc() { printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]'; }

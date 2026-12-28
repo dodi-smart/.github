@@ -11,7 +11,7 @@
 #   - `evidence / gate` is posted by the App on every event, from the level
 #     and those comments. A ruleset requires it and pins it to the App.
 #
-# Two jobs:
+# Three jobs:
 #   evidence  scripts only, on every event: the level, the comments read once,
 #             the pre-merge checklist graded from its edit history, smoke
 #             freshness by tree, the required check, the quiz state, the gate
@@ -22,10 +22,8 @@
 #             record while a merged pull request has none. It never runs a
 #             model.
 #   guide     a model, never on a push: the `review-guide` skill from the org
-#             plugins writes an HTML guide and its Markdown twin. The App
-#             publishes the HTML as the `review-guide` artifact (L2 and up)
-#             and splices the Markdown into the index comment as it is then.
-#             A push only marks the guide outdated; a new one comes with the
+#             plugins writes an HTML guide and its Markdown twin, and hands
+#             both on. A push only marks the guide outdated; a new one comes with the
 #             next ready for review, review request, `agent:evidence` or smoke
 #             report (pr-ready ran again), and only for a substantive change.
 #
@@ -104,6 +102,12 @@ on:
 
 # Every job grants its own.
 permissions: {}
+
+env:
+  # What crosses from guide to publish, with a size each.
+  GUIDE_FILES: |-
+    review-guide.html 16777216
+    review-guide.md 262144
 
 jobs:
   # The `if:` is the payload filter. A pull request event: not a draft, a
@@ -630,8 +634,6 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
-    env:
-      PR_NUMBER: ${{ needs.evidence.outputs.number }}
     steps:
       - uses: dodi-smart/.github/actions/runner-report@v1
         with:
@@ -654,7 +656,7 @@ jobs:
           python-version: '3.x'
 
       # Shorter than the job's own limit, which counts as a cancel and would skip
-      # the steps that record the guide as failed.
+      # the hand-off.
       - id: agent
         timeout-minutes: 25
         uses: dodi-smart/.github/actions/run-agent@v1
@@ -690,8 +692,53 @@ jobs:
           report-valid:    'type == "object"'
           report-fallback: '{}'
 
+      # The page may be 15 MB; pr-artifact has its own limit.
+      - if: ${{ !cancelled() }}
+        uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:    pack
+          name:       pr-review-guide
+          files-only: 'true'
+          dir:        ${{ runner.temp }}/agent-out
+          files:      ${{ env.GUIDE_FILES }}
+
+  # The App publishes the HTML as the `review-guide` artifact and splices the
+  # Markdown into the index comment. It holds the App key, so it runs no agent
+  # and has no checkout, and both files are untrusted: a page with no access to
+  # the pull request, and text for a comment.
+  publish:
+    needs: [evidence, guide]
+    if: ${{ !cancelled() && needs.evidence.outputs.guide == 'true' }}
+    runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","light"]' || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    concurrency:
+      group: pr-evidence-publish-${{ github.repository }}-${{ needs.evidence.outputs.number }}
+      cancel-in-progress: false
+    permissions:
+      pull-requests: read
+      issues: read
+    env:
+      PR_NUMBER: ${{ needs.evidence.outputs.number }}
+    steps:
+      - uses: dodi-smart/.github/actions/runner-report@v1
+        with:
+          selector: light
+
+      # The agent's job may have been the last one on this runner.
+      - uses: dodi-smart/.github/actions/fresh-git@v1
+
+      - uses: dodi-smart/.github/actions/agent-handoff@v1
+        with:
+          command:    intake
+          name:       pr-review-guide
+          files-only: 'true'
+          dir:        ${{ runner.temp }}/agent-out
+          files:      ${{ env.GUIDE_FILES }}
+
+      # No token when a newer guide cancelled this one: that run records its
+      # own, and this job only clears the label.
       - id: app
-        if: always() && steps.agent.outcome != 'cancelled'
+        if: needs.guide.result != 'cancelled'
         uses: dodi-smart/.github/actions/app-token@v1
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
@@ -715,7 +762,7 @@ jobs:
           token:  ${{ steps.app.outputs.token }}
 
       - id: size
-        if: ${{ !cancelled() && steps.app.outputs.token != '' && steps.agent.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.app.outputs.token != '' }}
         uses: dodi-smart/.github/actions/pr-evidence@v1
         with:
           command: size
@@ -723,8 +770,8 @@ jobs:
 
       # The index comment as it is now: the evidence job may have written it
       # again while the model ran, and only the guide is this job's to change.
-      # From here on a failed agent does not stop the job: the index has to say
-      # the guide was not written, or its row stays "being written" for good.
+      # A guide that did not publish does not stop the job: the index has to say
+      # it was not written, or its row stays "being written" for good.
       - id: index-now
         if: ${{ !cancelled() && steps.app.outputs.token != '' }}
         uses: dodi-smart/.github/actions/sticky-comment@v1

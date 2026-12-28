@@ -791,7 +791,6 @@ jobs:
           EXPR = re.compile(re.escape(D.strip()) + r'(.*?)\}\}', re.S)
           PENDING = {
               'pr-iterate.yml/fix':          'not yet split: the push and the hand-off follow the agent',
-              'pr-evidence.yml/guide':       'not yet split: the guide is published with the App after the agent',
               'claude-assist.yml/assist':    'no App key, but the agent trades OIDC for the Claude App token',
           }
 
@@ -1105,7 +1104,7 @@ jobs:
           bad = []
           MODEL_JOBS = {('pr-evidence.yml', 'guide'), ('pr-quiz.yml', 'generate')}
           # Follow a job that passed the gate, so they need not ask it again.
-          PUBLISH_JOBS = {('pr-quiz.yml', 'publish')}
+          PUBLISH_JOBS = {('pr-evidence.yml', 'publish'), ('pr-quiz.yml', 'publish')}
           for f in ('pr-evidence.yml', 'pr-quiz.yml'):
               doc = load('.github/workflows/' + f)
               for jid, job in doc['jobs'].items():
@@ -1966,7 +1965,7 @@ jobs:
               'staging-on-label.yml': 'clears in an always() step of its only job',
               'issue-triage.yml':    'not yet: a refused triage request keeps its label',
               'pr-iterate.yml':      'exempt: agent:iterate is loop state the App removes and re-adds; a refusal must not end the loop',
-              'pr-evidence.yml':     'clears in the script job when it serves no guide, and in an always() step of the guide job; a refused request keeps its label',
+              'pr-evidence.yml':     'clears in the script job when it serves no guide, and in an always() step of the publish job; a refused request keeps its label',
               'pr-quiz.yml':         'clears in the plan job when it asks for no questions, and in an always() step of the publish job; a refused request keeps its label',
           }
           bad, shaped = [], set()

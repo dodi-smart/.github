@@ -28,7 +28,8 @@
 #                               or a back-merge got `backmerge:regenerated`
 #   status                      pr-review posted `review / verdict`, Renovate's
 #                               minimum release age was met, or the standards
-#                               sync posted `standards / verify` or `standards / render`
+#                               sync posted `standards / verify` or `standards / render`,
+#                               or `evidence / gate` turned green on that sync
 #   workflow_run (PR Checks)    the required check finished (every job)
 name: Dependency Automerge
 
@@ -73,6 +74,9 @@ jobs:
           || startsWith(github.event.branches[0].name, 'chore/backmerge-')
           || startsWith(github.event.branches[0].name, 'fix/security-')
           || github.event.branches[0].name == 'chore/standards-sync'))
+      || (github.event_name == 'status' && github.event.state == 'success'
+        && github.event.context == 'evidence / gate'
+        && github.event.branches[0].name == 'chore/standards-sync')
       || (github.event_name == 'workflow_run'
         && github.event.workflow_run.event == 'pull_request'
         && github.event.workflow_run.conclusion == 'success'
@@ -177,12 +181,14 @@ jobs:
 
       # The org App's standards sync. The gate checks the author, the render,
       # verify and the review, and asks for the review. `standards / exact` needs no
-      # place in the list: the sync posts it before the other two.
+      # place in the list: the sync posts it before the other two. `evidence / gate`
+      # does: it turns green after PR Checks finished, when that event's run already
+      # found it red, and nothing else would come to merge an exact copy.
       - if: >-
           !cancelled() && ((github.event_name == 'workflow_run'
             && github.event.workflow_run.head_branch == 'chore/standards-sync')
           || (github.event_name == 'status'
-            && contains(fromJson('["review / verdict","standards / verify","standards / render"]'), github.event.context)
+            && contains(fromJson('["review / verdict","standards / verify","standards / render","evidence / gate"]'), github.event.context)
             && github.event.branches[0].name == 'chore/standards-sync'))
         uses: dodi-smart/.github/actions/merge-gate@v1
         with:

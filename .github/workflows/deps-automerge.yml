@@ -16,8 +16,9 @@
 #              `fix/security-*` branch or Renovate's `[SECURITY]` update (policy
 #              `hotfix`), HOTFIX_AUTOMERGE.
 #   sync       the org App's `chore/standards-sync` PR (policy `standards-sync`),
-#              SYNC_AUTOMERGE. Only a pure render merges; an agent-touched one is
-#              reviewed and waits for a person.
+#              SYNC_AUTOMERGE. Only a pure render merges, and one that is an
+#              exact copy of the templates merges without a review; an
+#              agent-touched one is reviewed and waits for a person.
 # When the policy needs `review / verdict` and the head has none, merge-gate
 # asks for one with actions/request-review. A request is a label, never a merge.
 #
@@ -175,7 +176,8 @@ jobs:
           private-key:    ${{ secrets.GH_APP_PRIVATE_KEY }}
 
       # The org App's standards sync. The gate checks the author, the render,
-      # verify and the review, and asks for the review.
+      # verify and the review, and asks for the review. `standards / exact` needs no
+      # place in the list: the sync posts it before the other two.
       - if: >-
           !cancelled() && ((github.event_name == 'workflow_run'
             && github.event.workflow_run.head_branch == 'chore/standards-sync')

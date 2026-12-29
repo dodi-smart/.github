@@ -2408,18 +2408,25 @@ is an org variable, and anything but `false` is on.
 | `merge` | `deps` | a dependency bot's, into the default branch | minor, patch or lock file; `deps:verified`, or `deps:fixed` and approved; release age met; no conflict; check green; allowed authors | rebase | `DEPS_AUTOMERGE` |
 | `backmerge` | `backmerge` | `chore/backmerge-*`, into the default branch | no conflict; the head is a two-parent merge of the base and the release branch; check green; approved too with `backmerge:regenerated` | merge commit | `BACKMERGE_AUTOMERGE` |
 | `hotfix` | `hotfix` | `fix/security-*` or Renovate's `[SECURITY]` update, into the release branch (`release-branch`, default `main`) | `target-guard`'s verdict is `lane`; no conflict; check green; approved. Any author | squash | `HOTFIX_AUTOMERGE` |
-| `sync` | `standards-sync` | `chore/standards-sync` by the org App, into the default branch | `standards / verify` and `standards / render` are `success` (no new verify failure, a pure render); no conflict; check green; every commit by the App; approved | squash | `SYNC_AUTOMERGE` |
+| `sync` | `standards-sync` | `chore/standards-sync` by the org App, into the default branch | `standards / verify` and `standards / render` are `success` (no new verify failure, a pure render); no conflict; check green; every commit by the App; approved, or `standards / exact` is `success` and nothing on the head is red | squash | `SYNC_AUTOMERGE` |
 
 `factory` is the fifth policy; `pr-iterate.yml` lands through it, under
 `FACTORY_AUTOMERGE`. When a policy needs `review / verdict` and the head has
 none and no `agent:review` request is in flight, merge-gate applies `agent:review`
-through `actions/request-review`. A lane PR and a standards sync are always reviewed;
-an agent-touched sync (`standards / render` not `success`) is reviewed and then
+through `actions/request-review`. A lane PR is always reviewed.
+An agent-touched sync (`standards / render` not `success`) is reviewed and then
 waits for a person. A request is a label, never a merge.
 
+A sync with `standards / exact` is a byte-for-byte copy of the templates, which
+were reviewed when they merged, so it needs no review of its own. The review
+agent could not give one when the sync changes `pr-review.yml`: it refuses to run
+from a workflow file that differs from the default branch. In return every check
+and status on the head must agree, not only the required check. A red one, a
+review that asks for changes included, leaves the merge to a person.
+
 The gate reads every status on the head from the commit's statuses list, which
-names each one's creator. `review / verdict`, `standards / verify` and
-`standards / render` and `judge / verdict` count only when the org App posted
+names each one's creator. `review / verdict`, `standards / verify`,
+`standards / render`, `standards / exact` and `judge / verdict` count only when the org App posted
 them, and the newest of the App's decides; one from anyone else is treated as
 missing, and the reason says so. `judge / verdict` is read by the `factory`
 policy, for an issue that is not a Chore, and by `change-request` below.

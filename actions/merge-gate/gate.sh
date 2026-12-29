@@ -48,6 +48,11 @@
 #              `standards / verify` and `standards / render` are `success` (no
 #              new verify failure, and a pure render the agent pass did not
 #              edit). Squashed. Kill switch SYNC_AUTOMERGE.
+#              With `standards / exact` it needs no review: the branch is a
+#              byte-for-byte copy of templates that were reviewed when they
+#              merged, and the review agent cannot run on a PR that changes the
+#              workflow file it runs from. Then nothing on the head may be red,
+#              a review that asks for changes included.
 #        change-request  the org App's change PR from the calling
 #              repository's change-requests workflow (a product change the owner
 #              confirmed): the head is
@@ -79,7 +84,7 @@
 #   3. the required check is `success` on the head commit
 #   4. every commit on the PR is by an allowed author (not for `backmerge` or
 #      `hotfix`)
-#   5. hotfix, standards-sync, a regenerated back-merge and a mirror sync whose
+#   5. hotfix, a standards-sync that is not an exact copy, a regenerated back-merge and a mirror sync whose
 #      caller asked for it (MIRROR_REVIEW): `review / verdict`
 #      approves the head. When it is missing and no `agent:review` request is in
 #      flight, `review-wanted` has merge-gate request one (actions/request-review),
@@ -87,7 +92,7 @@
 #      reviewed, then waits for a person.
 #
 # A status counts only from the identity that posts it. `review / verdict`,
-# `standards / verify` and `standards / render` are the org App's: the newest
+# `standards / verify`, `standards / render` and `standards / exact` are the org App's: the newest
 # one the App posted on the head decides, and the same context from anyone else
 # is treated as missing, which the reason names. `renovate/stability-days` is
 # a hold anyone may place and nobody may lift for another poster: it is pending
@@ -115,6 +120,10 @@ AGE_CONTEXT='renovate/stability-days'
 # the render is pure (the agent pass edited nothing).
 VERIFY_CONTEXT='standards / verify'
 RENDER_CONTEXT='standards / render'
+# The branch is the render byte for byte: no agent edit, not even the cosmetic
+# ones a pure render allows. Posted before the other two, so a gate that sees
+# those sees this one as well.
+EXACT_CONTEXT='standards / exact'
 # The independent judge's verdict, which judge.yml posts with the org App.
 JUDGE_CONTEXT='judge / verdict'
 # What the calling repository's change-requests workflow posts on a change PR: main's
@@ -128,7 +137,7 @@ MIRROR_CONTEXT='mirror / recomputed'
 # The caller names its sync branch (merge-gate's `mirror-branch`).
 MIRROR_BRANCH="${MIRROR_BRANCH:-chore/mirror-sync}"
 # The contexts that count only when the org App posted them.
-APP_CONTEXTS=("$REVIEW_CONTEXT" "$VERIFY_CONTEXT" "$RENDER_CONTEXT" "$JUDGE_CONTEXT" "$RECOMPUTED_CONTEXT" "$SKIPPED_CONTEXT" "$MIRROR_CONTEXT")
+APP_CONTEXTS=("$REVIEW_CONTEXT" "$VERIFY_CONTEXT" "$RENDER_CONTEXT" "$EXACT_CONTEXT" "$JUDGE_CONTEXT" "$RECOMPUTED_CONTEXT" "$SKIPPED_CONTEXT" "$MIRROR_CONTEXT")
 SYNC_BRANCH='chore/standards-sync'
 REGENERATED='backmerge:regenerated'
 
@@ -146,7 +155,7 @@ has() { grep -qxF "$1" <<<"$labels"; }
 # the parent is an ancestor of, or equal to, that branch), for factory TIER,
 # ISSUE_TYPE and ISSUE_NO_TOUCH, for hotfix RELEASE_BRANCH, LANE and LANE_REASON (target-guard's
 # verdict and reason), and for standards-sync AUTHOR, APP_BOT (the org App's
-# login), VERIFY and RENDER, and for change-request HEAD_REF, AUTHOR,
+# login), VERIFY, RENDER, EXACT and RED (what is red on the head), and for change-request HEAD_REF, AUTHOR,
 # APP_BOT, RECOMPUTED, JUDGE and SKIPPED, and for mirror-sync HEAD_REF, AUTHOR,
 # APP_BOT, MIRROR, MIRROR_BRANCH and MIRROR_REVIEW. decide runs it and sets review_wanted.
 rules() {
@@ -202,11 +211,18 @@ rules() {
       if [ "${HEAD_REF:-}" != "$SYNC_BRANCH" ]; then reason="the head branch is ${HEAD_REF:-unreadable}, not $SYNC_BRANCH"; return; fi
       base_is "${DEFAULT_BRANCH:-}" 'the default branch' || return 0
       app_pr || return 0
-      needs_review="a standards sync"
+      # Until the sync has posted both, whether a review is needed is not known,
+      # and one asked for too early leaves an exact copy with a red verdict.
+      if [ -n "${VERIFY:-}" ] && [ -n "${RENDER:-}" ]; then needs_review="a standards sync"; fi
       if [ "${MERGEABLE:-}" = dirty ]; then reason="the sync conflicts with $BASE_REF: a person resolves it, or the next sync replaces the branch"; return; fi
       [ "${VERIFY:-}" = success ] || { reason="$VERIFY_CONTEXT is ${VERIFY:-missing}: the sync may add verify failures, so a person merges it"; return; }
       [ "${RENDER:-}" = success ] || { reason="the render is not pure ($RENDER_CONTEXT is ${RENDER:-missing}): an agent-touched sync waits for a person"; return; }
-      ok="a pure standards sync, verified and approved, and the required check passed" ;;
+      ok="a pure standards sync, verified and approved, and the required check passed"
+      if [ "${EXACT:-}" = success ] && [ "$REVIEW" != success ]; then
+        needs_review=''
+        if [ -n "${RED:-}" ]; then reason="an exact copy merges without a review only when nothing on its head is red, and this is: $RED"; return; fi
+        ok="an exact copy of the templates, verified, and the required check passed"
+      fi ;;
     factory)
       has agent:iterate || { reason="no agent:iterate"; return; }
       if [ "${ISSUE_NO_TOUCH:-}" = true ]; then reason="agent:no-touch on the issue"; return; fi
@@ -260,10 +276,11 @@ rules() {
   merge=true reason="$ok"
 }
 
-# pick: from STATUSES and APP_BOT, sets REVIEW, VERIFY, RENDER, JUDGE, RECOMPUTED, SKIPPED and MIRROR to the state
+# pick: from STATUSES and APP_BOT, sets REVIEW, VERIFY, RENDER, EXACT, JUDGE, RECOMPUTED, SKIPPED and MIRROR to the state
 # of the newest status the org App posted for each (statuses.sh app, the rule
 # the fix loop and request-review share), AGE to pending when any poster's newest stability-days status is
-# pending and otherwise to the newest one's state, and DISCOUNTED to the App
+# pending and otherwise to the newest one's state, RED to RED_CHECKS (the red check
+# runs `run` read) plus every context whose newest status is red, whoever posted it, and DISCOUNTED to the App
 # contexts' statuses that anyone else posted. With no App login nothing counts.
 # The jq programs are single-quoted on purpose.
 # shellcheck disable=SC2016
@@ -271,7 +288,8 @@ pick() {
   app_state() { "$HERE/statuses.sh" app "$1" "${APP_BOT:-}" <<<"$STATUSES"; }
   REVIEW=$(app_state "$REVIEW_CONTEXT") VERIFY=$(app_state "$VERIFY_CONTEXT") RENDER=$(app_state "$RENDER_CONTEXT")
   JUDGE=$(app_state "$JUDGE_CONTEXT") RECOMPUTED=$(app_state "$RECOMPUTED_CONTEXT") SKIPPED=$(app_state "$SKIPPED_CONTEXT")
-  MIRROR=$(app_state "$MIRROR_CONTEXT")
+  MIRROR=$(app_state "$MIRROR_CONTEXT") EXACT=$(app_state "$EXACT_CONTEXT")
+  RED=$(jq -r --arg checks "${RED_CHECKS:-}" '[($checks | select(. != "")), (group_by(.context)[] | max_by(.id) | select(.state | IN("failure", "error")) | .context)] | join(", ")' <<<"$STATUSES")
   AGE=$(jq -r --arg c "$AGE_CONTEXT" '[.[] | select(.context == $c)] | (group_by(.creator) | map(max_by(.id).state)) as $newest
                | if any($newest[]; . == "pending") then "pending" else (max_by(.id).state // empty) end' <<<"$STATUSES")
   DISCOUNTED=$(jq -r --arg by "${APP_BOT:-}" --args '[.[] | select((.context | IN($ARGS.positional[])) and ($by == "" or .creator != $by))
@@ -338,7 +356,7 @@ esac
 labels=$(jq -r '.[]' <<<"$LABELS")
 CHECK='' COVERS='' UNREAD='' FOREIGN='' TIER='' ISSUE_TYPE='' ISSUE_NO_TOUCH='' MERGEABLE="${MERGEABLE:-}"
 HEAD_REF="${HEAD_REF:-}" BASE_REF="${BASE_REF:-}" DEFAULT_BRANCH="${DEFAULT_BRANCH:-}"
-PARENTS='' P1_REL='' P2_REL='' LANE='' LANE_REASON='' STATUSES='[]'
+PARENTS='' P1_REL='' P2_REL='' LANE='' LANE_REASON='' STATUSES='[]' RED_CHECKS=''
 AUTHOR="${AUTHOR:-}" APP_BOT="${APP_BOT:-}"
 # A standards sync, a change request and a mirror sync allow the org App alone as a commit author.
 case "$POLICY" in standards-sync|change-request|mirror-sync) ALLOWED_AUTHORS="$APP_BOT" ;; esac
@@ -413,6 +431,16 @@ read_inputs() {
     fi
     # Every status on the head with who posted it; decide's pick keeps what counts.
     STATUSES=$("$HERE/statuses.sh" read "$REPO" "$SHA") || UNREAD="the commit statuses"
+    # An exact sync skips the review, so every check on the head has to agree, not
+    # the required one alone. The newest run of each name counts; one still
+    # running is not red.
+    if [ "$POLICY" = standards-sync ] && [ "$("$HERE/statuses.sh" app "$EXACT_CONTEXT" "$APP_BOT" <<<"$STATUSES")" = success ]; then
+      if runs=$(gh api "/repos/$REPO/commits/$SHA/check-runs?per_page=100" --paginate --jq '.check_runs[] | {id, name, conclusion}' 2>/dev/null); then
+        RED_CHECKS=$(jq -rs 'group_by(.name) | map(max_by(.id) | select(.conclusion | IN(null, "success", "neutral", "skipped") | not) | .name) | join(", ")' <<<"$runs")
+      else
+        UNREAD="the check runs"
+      fi
+    fi
     if on_label_alone && [ "$CHECK" = success ]; then
       COVERS=$(NUMBER="$PR" HEAD_SHA="$SHA" BASE_REF="$BASE_REF" "$HERE/../deps-intent/intent.sh" covers) \
         || UNREAD="which commit deps:verified was given for"
@@ -430,5 +458,5 @@ decide
   echo "kind=$kind"
   echo "reason=$reason"
 } >> "$GITHUB_OUTPUT"
-echo "#$PR at $SHA: kind=$kind base=${BASE_REF:-unknown}/${DEFAULT_BRANCH:-unknown} parents=${PARENTS:-none}/${P1_REL:-none}/${P2_REL:-none} check=${CHECK:-missing} review=${REVIEW:-missing} age=${AGE:-none} mergeable=${MERGEABLE:-unknown} foreign=${FOREIGN:-none} tier=${TIER:-none} type=${ISSUE_TYPE:-none} judge=${JUDGE:-none} lane=${LANE:-none} verify=${VERIFY:-none} render=${RENDER:-none} recomputed=${RECOMPUTED:-none} skipped=${SKIPPED:-none} mirror=${MIRROR:-none} discounted=${DISCOUNTED:-none} author=${AUTHOR:-unknown}"
+echo "#$PR at $SHA: kind=$kind base=${BASE_REF:-unknown}/${DEFAULT_BRANCH:-unknown} parents=${PARENTS:-none}/${P1_REL:-none}/${P2_REL:-none} check=${CHECK:-missing} review=${REVIEW:-missing} age=${AGE:-none} mergeable=${MERGEABLE:-unknown} foreign=${FOREIGN:-none} tier=${TIER:-none} type=${ISSUE_TYPE:-none} judge=${JUDGE:-none} lane=${LANE:-none} verify=${VERIFY:-none} render=${RENDER:-none} exact=${EXACT:-none} red=${RED:-none} recomputed=${RECOMPUTED:-none} skipped=${SKIPPED:-none} mirror=${MIRROR:-none} discounted=${DISCOUNTED:-none} author=${AUTHOR:-unknown}"
 echo "merge=$merge: $reason"

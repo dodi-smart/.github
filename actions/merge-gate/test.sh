@@ -19,17 +19,18 @@ st() { jq -cn --arg c "$1" --arg s "$2" --arg by "$3" --argjson id "$4" '{contex
 sts() { jq -cs . <<<"$(printf '%s\n' "$@")"; }
 
 # gd [VAR=value ...]: gate.sh decide on a green check into the default branch,
-# nothing else set. REVIEW, VERIFY, RENDER and JUDGE become statuses the org App
+# nothing else set. REVIEW, VERIFY, RENDER, EXACT and JUDGE become statuses the org App
 # (app[bot]) posted, and AGE one Renovate posted; STATUSES replaces them all.
 # A factory issue is a Chore unless ISSUE_TYPE says otherwise.
-gd() { local a r='' v='' n='' g='' j=''
+gd() { local a r='' v='' n='' g='' j='' x=''
   for a in "$@"; do  # the last assignment wins, as env would have it
-    case "$a" in REVIEW=*) r=${a#*=} ;; VERIFY=*) v=${a#*=} ;; RENDER=*) n=${a#*=} ;; AGE=*) g=${a#*=} ;; JUDGE=*) j=${a#*=} ;; esac
+    case "$a" in REVIEW=*) r=${a#*=} ;; VERIFY=*) v=${a#*=} ;; RENDER=*) n=${a#*=} ;; AGE=*) g=${a#*=} ;; JUDGE=*) j=${a#*=} ;; EXACT=*) x=${a#*=} ;; esac
   done
   env -i PATH="$PATH" LABELS='[]' TITLE='fix: x' CHECK=success FOREIGN='' KILL='' APP_BOT='app[bot]' ISSUE_TYPE=Chore \
     BASE_REF=develop DEFAULT_BRANCH=develop COVERS=head STATUSES="$(sts ${r:+"$(st 'review / verdict' "$r" 'app[bot]' 1)"} \
       ${v:+"$(st 'standards / verify' "$v" 'app[bot]' 2)"} ${n:+"$(st 'standards / render' "$n" 'app[bot]' 3)"} \
-      ${g:+"$(st renovate/stability-days "$g" 'renovate[bot]' 4)"} ${j:+"$(st 'judge / verdict' "$j" 'app[bot]' 5)"})" \
+      ${g:+"$(st renovate/stability-days "$g" 'renovate[bot]' 4)"} ${j:+"$(st 'judge / verdict' "$j" 'app[bot]' 5)"} \
+      ${x:+"$(st 'standards / exact' "$x" 'app[bot]' 6)"})" \
     "$@" "$HERE/gate.sh" decide; }
 
 # $1 name, $2 want merge (true, false, or rebase), then env assignments. The default is a mergeable
@@ -161,6 +162,16 @@ decide "hotfix: the branch conflicts with its base"               false "${HF[@]
 
 # standards-sync: the org App's pure sync into the default branch.
 decide "sync: pure, verified, approved, green"                    true  "${SY[@]}" REVIEW=success
+decide "sync: an exact copy, no review, green"                    true  "${SY[@]}" EXACT=success
+decide "sync: an exact copy, approved, an optional check red"     true  "${SY[@]}" EXACT=success REVIEW=success RED_CHECKS=lint
+decide "sync: an exact copy, but the check failed"                false "${SY[@]}" EXACT=success CHECK=failure
+decide "sync: an exact copy, but the check has not reported"      false "${SY[@]}" EXACT=success CHECK=
+decide "sync: an exact copy with a commit by someone else"        false "${SY[@]}" EXACT=success FOREIGN=someone
+decide "sync: an exact copy that is not the App's PR"             false "${SY[@]}" EXACT=success AUTHOR=someone
+decide "sync: an exact copy that conflicts with its base"         false "${SY[@]}" EXACT=success MERGEABLE=dirty
+decide "sync: an exact copy, but a read failed"                   false "${SY[@]}" EXACT=success UNREAD='the check runs'
+decide "sync: exact without a pure render"                        false "${SY[@]}" EXACT=success RENDER=failure
+decide "sync: exact with new verify failures"                     false "${SY[@]}" EXACT=success VERIFY=failure
 decide "sync: the App's login unreadable"                         false "${SY[@]}" APP_BOT= REVIEW=success
 decide "sync: a commit by someone else"                           false "${SY[@]}" REVIEW=success FOREIGN=someone
 decide "sync: no render status"                                   false "${SY[@]}" RENDER= REVIEW=success
@@ -207,6 +218,13 @@ says "sync, the kill switch off" "the kill switch is 'false'" "${SY[@]}" REVIEW=
 says "sync, a wrong head" "the head branch is chore/other, not chore/standards-sync" "${SY[@]}" HEAD_REF=chore/other REVIEW=success
 says "sync, a wrong base" "the base is main, not the default branch develop" "${SY[@]}" BASE_REF=main REVIEW=success
 says "sync, not the App's PR" "the PR is by someone, not the org App (app[bot])" "${SY[@]}" AUTHOR=someone REVIEW=success
+says "sync, an exact copy with a changes verdict" \
+  "an exact copy merges without a review only when nothing on its head is red, and this is: review / verdict" "${SY[@]}" EXACT=success REVIEW=failure
+says "sync, an exact copy with a red check that is not required" \
+  "an exact copy merges without a review only when nothing on its head is red, and this is: lint" "${SY[@]}" EXACT=success RED_CHECKS=lint
+says "sync, exact posted by someone else" \
+  "a standards sync waits for review / verdict, which the head does not have yet (not counted: standards / exact by someone; only app[bot] posts these)" \
+  "${SY[@]}" STATUSES="$(sts "$(st 'standards / verify' success 'app[bot]' 1)" "$(st 'standards / render' success 'app[bot]' 2)" "$(st 'standards / exact' success someone 3)")"
 says "sync, no review" "a standards sync waits for review / verdict, which the head does not have yet" "${SY[@]}"
 says "backmerge regenerated, no review" \
   "a back-merge whose lock file was regenerated (backmerge:regenerated) waits for review / verdict, which the head does not have yet" "${BR[@]}"
@@ -219,6 +237,11 @@ wants "a lane PR whose review is in flight"         false "${HF[@]}" LANE=lane '
 wants "a non-lane PR"                               false "${HF[@]}" LANE=skip
 wants "a lane PR with the kill switch off"          false "${HF[@]}" LANE=lane KILL=false
 wants "an agent-touched sync is still reviewed"     true  "${SY[@]}" RENDER=failure
+wants "a pure sync with a cosmetic edit"            true  "${SY[@]}"
+wants "an exact sync"                               false "${SY[@]}" EXACT=success
+wants "an exact sync with new verify failures"      true  "${SY[@]}" EXACT=success VERIFY=failure
+wants "a sync whose statuses are not posted yet"    false "${SY[@]}" VERIFY= RENDER=
+wants "a sync with only the first status posted"    false "${SY[@]}" RENDER=
 wants "a sync by someone else"                      false "${SY[@]}" AUTHOR=someone
 wants "a regenerated back-merge with no review"     true  "${BR[@]}"
 wants "a plain back-merge"                          false "${BR[@]}" 'LABELS=[]'
@@ -380,6 +403,7 @@ HEAD=abc$(printf '0%.0s' $(seq 37))
 mkdir -p "$WORK/bin"
 printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >> "$STUB_CALLS"' '[ -z "${STUB_FAIL:-}" ] || [[ "$*" != *"$STUB_FAIL"* ]] || exit 1' 'case "$*" in' \
   '  *"/pulls/7 --jq"*) echo "Closes #1" ;;' \
+  '  *check-runs?per_page*) printf "%s\n" "${STUB_RUNS:-}" ;;' \
   '  *check-runs*) echo "$STUB_CHECK" ;;' \
   '  *custom_properties*) echo "$STUB_HOTFIX" ;;' \
   '  *commit.message*) echo "$STUB_MESSAGES" ;;' \
@@ -517,6 +541,28 @@ sy STUB_AUTHORS='app[bot] github-actions[bot]'
 check "run: a sync allows the App alone as a commit author"      grep -qxF 'reason=a commit is by an author this policy does not merge: github-actions[bot]' "$WORK/out"
 sy STUB_STATUSES="$(sts "$(st 'standards / verify' success 'app[bot]' 1)" "$(st 'standards / render' failure 'app[bot]' 2)")"
 check "run: an agent-touched sync is held, and asks for a review" bash -c 'grep -qx merge=false "$1" && grep -qx review-wanted=true "$1"' _ "$WORK/out"
+
+# ex STATUSES RUNS [VAR=value ...]: an exact copy, whose head carries those statuses
+# and check runs. Only an exact copy reads all of the runs.
+run_json() { jq -cn --argjson id "$1" --arg n "$2" --arg c "$3" '{id: $id, name: $n, conclusion: (if $c == "" then null else $c end)}'; }
+EXACT=$(sts "$(st 'standards / exact' success 'app[bot]' 1)" "$(st 'standards / verify' success 'app[bot]' 2)" "$(st 'standards / render' success 'app[bot]' 3)")
+GREEN=$(run_json 1 test success; run_json 2 docs skipped; run_json 3 merge '')
+LINT_RED=$(run_json 4 lint failure)
+ex() { local s="$1" r="$2"; shift 2; sy STUB_STATUSES="$s" STUB_RUNS="$r" "$@"; }
+ex "$EXACT" "$GREEN"
+check "run: an exact sync with green checks merges"              grep -qx 'merge=true' "$WORK/out"
+check "run: and asks for no review"                              grep -qx 'review-wanted=false' "$WORK/out"
+ex "$EXACT" "$GREEN$LINT_RED"
+check "run: a red check that is not required holds it"           grep -qx 'reason=an exact copy merges without a review only when nothing on its head is red, and this is: lint' "$WORK/out"
+ex "$EXACT" "$GREEN$LINT_RED$(run_json 5 lint success)"
+check "run: a red run that a newer one replaced does not"        grep -qx 'merge=true' "$WORK/out"
+ex "$(jq -c --argjson s "$(st 'evidence / gate' failure someone 9)" '. + [$s]' <<<"$EXACT")" "$GREEN"
+check "run: a red status holds it, whoever posted it"            bash -c 'grep -qx merge=false "$1" && grep -q "evidence / gate$" "$1"' _ "$WORK/out"
+ex "$EXACT" "$GREEN" 'STUB_FAIL=check-runs?per_page'
+check "run: unread check runs hold it"                           bash -c 'grep -qx merge=false "$1" && grep -q "^reason=could not read the check runs" "$1"' _ "$WORK/out"
+ex "$(jq -c '.[1:]' <<<"$EXACT")" "$GREEN"
+check "run: a pure sync that is not exact asks for a review"     bash -c 'grep -qx merge=false "$1" && grep -qx review-wanted=true "$1"' _ "$WORK/out"
+check "run: and reads the required check alone"                  bash -c '! grep -q "check-runs?per_page" "$1"' _ "$WORK/calls"
 
 # cr [VAR=value ...]: the App's change PR into develop, recomputed and judged.
 JUDGED=$(sts "$(st 'change / recomputed' success 'app[bot]' 1)" "$(st 'judge / verdict' success 'app[bot]' 2)")

@@ -1,3 +1,9 @@
+## [1.70.2](https://github.com/dodi-smart/.github/compare/v1.70.1...v1.70.2) (2026-12-29)
+
+### 🐛 Bug Fixes
+
+* **checklist:** ask no reviewer to read an exact copy of the templates ([5b290a0](https://github.com/dodi-smart/.github/commit/5b290a0e5db79988902e2ec741712c93f9eb563e))
+
 ## [1.70.1](https://github.com/dodi-smart/.github/compare/v1.70.0...v1.70.1) (2026-12-29)
 
 ### 🐛 Bug Fixes

@@ -2072,11 +2072,13 @@ jobs:
                   # A status names any PR's head (pr-review posts a verdict on every
                   # PR), so its arm must name the owned branches too.
                   for need in ('workflow_run.event == ', 'workflow_run.conclusion == ', 'head_repository.full_name == github.repository',
-                               'chore/backmerge-', 'fix/security-', 'chore/standards-sync', 'branches[0].name, \\'renovate/\\''):
+                               'chore/backmerge-', 'fix/security-', 'chore/standards-sync', 'branches[0].name, \\'renovate/\\'',
+                               'context == \\'evidence / gate\\''):
                       if need not in cond:
                           bad.append('the merge job condition lacks ' + need)
                   for policy, names in (('backmerge', ('chore/backmerge-',)), ('hotfix', ('fix/security-', 'inputs.release-branch')),
-                                        ('standards-sync', ('chore/standards-sync',))):
+                                        # Green after PR Checks finished, so no other event merges an exact sync.
+                                        ('standards-sync', ('chore/standards-sync', 'evidence / gate'))):
                       for need in names:
                           if need not in str(gates[policy].get('if')):
                               bad.append('the ' + policy + ' step condition lacks ' + need)

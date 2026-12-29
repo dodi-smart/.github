@@ -108,6 +108,7 @@ cat > "$WORK/bin/gh" <<'GH'
 echo "$*" >> "$STUB_CALLS"
 case "$*" in
   *check-runs*) [ -z "${STUB_RUNS_FAIL:-}" ] || exit 1; printf '%s' "${STUB_RUNS:-[\"success\"]}" ;;
+  *"/commits/abc/statuses"*) [ -z "${STUB_STATUSES_FAIL:-}" ] || exit 1; printf '%s\n' "${STUB_STATUSES:-}" ;;
   *"/git/commits/"*) printf '%s\n' "${STUB_TREE:-t1}" ;;
   *"/collaborators/"*) w=${2%/permission}; case " ${STUB_WRITERS:-} " in *" ${w##*/} "*) echo write ;; *) echo read ;; esac ;;
   *"/pulls/7/commits"*) printf '%s\n' "${STUB_MSG:-feat(x): one}" ;;
@@ -181,6 +182,37 @@ b=$(got body-path)
 grep -q '^@carol merged this\.' "$b" && grep -q '^### After merge · L2$' "$b" && grep -q 'item:submit-anyone' "$b" \
   && ok "post-merge mentions who merged, anyone submits" || bad "post-merge" "$(cat "$b")"
 same "post-merge result"                         "$(res '{phase, open, roles: (.roles | keys)}')" '{"phase":"post","open":["staging-verified"],"roles":["anyone"]}'
+
+echo "exact sync"
+cp "$WORK/pr.json" "$WORK/feature.json"; cp "$WORK/files" "$WORK/files.was"
+printf '.github/workflows/ci.yml\n' > "$WORK/files"
+st() { jq -cn --arg s "$1" --arg by "${2:-app[bot]}" --argjson id "${3:-1}" '{context: "standards / exact", state: $s, creator: $by, id: $id}'; }
+# synced [JQ]: the App's sync pull request, changed by JQ.
+synced() { jq '. + {title: "chore(ci): sync", user: {login: "app[bot]"}} | .head.ref = "chore/standards-sync" | .base.repo.default_branch = "develop"'"${1:+ | $1}" "$WORK/feature.json" > "$WORK/pr.json"; }
+# asked ARGS...: whether the list asks a reviewer to read the workflow change.
+asked() { run LEVEL=L0 "$@"; got items | jq 'any(.[]; .id == "workflow-reviewed")'; }
+synced
+same "an exact copy of the templates asks no reviewer" "$(asked STUB_STATUSES="$(st success)")" false
+same "and its list is complete without a tick"    "$(res '[.complete, .open, (.roles | keys)]')" '[true,[],[]]'
+same "App slug with [bot] too"                    "$(asked APP_SLUG='app[bot]' STUB_STATUSES="$(st success)")" false
+same "no status, as after an agent's edit or a push: asked" "$(asked)" true
+same "a failed status: asked"                     "$(asked STUB_STATUSES="$(st failure)")" true
+same "the newest status counts: withdrawn, asked" "$(asked STUB_STATUSES="$(st success 'app[bot]' 1; st failure 'app[bot]' 2)")" true
+same "a status by anyone else: asked"             "$(asked STUB_STATUSES="$(st success mallory)")" true
+same "another context is not this one: asked"     "$(asked STUB_STATUSES="$(st success | sed 's/exact/render/')")" true
+same "unreadable statuses: asked"                 "$(asked STUB_STATUSES_FAIL=1)" true
+grep -q 'could not read the statuses' "$WORK/err" && ok "and warns" || bad "warns" "$(cat "$WORK/err")"
+same "no App slug: asked"                         "$(asked APP_SLUG= STUB_STATUSES="$(st success)")" true
+synced '.user.login = "mallory"'
+same "a person's pull request on the sync branch: asked" "$(asked STUB_STATUSES="$(st success)")" true
+synced '.base.ref = "main"'
+same "a sync into another branch: asked"          "$(asked STUB_STATUSES="$(st success)")" true
+synced '.head.ref = "feat/x"'
+same "another branch: asked"                      "$(asked STUB_STATUSES="$(st success)")" true
+same "and costs no statuses call"                 "$(grep -c '/statuses' "$WORK/calls" || true)" 0
+synced
+same "only an item that says so is left out"      "$(asked STUB_STATUSES="$(st success)" STUB_OVERRIDE=$'add: [{id: workflow-reviewed, text: Ours, levels: [L0], who: reviewer, mandatory: true}]')" true
+cp "$WORK/feature.json" "$WORK/pr.json"; cp "$WORK/files.was" "$WORK/files"
 
 # The comment's history: versions oldest first, each "by<TAB>type<TAB>file".
 # v LOGIN TYPE FILE appends one (LOGIN empty: GitHub names no editor; FILE

@@ -2441,7 +2441,8 @@ on:
   pull_request:
     types: [labeled]
   # pr-review posted review / verdict, Renovate's renovate/stability-days turned
-  # green, or the standards sync posted standards / verify or standards / render.
+  # green, the standards sync posted standards / verify or standards / render, or
+  # evidence / gate turned green on it.
   status:
   # The required check finished after the verdict was set.
   workflow_run:
@@ -2562,7 +2563,10 @@ depend on the review level, which `actions/pr-level` computes:
 Writing a higher level under `## Level` in the description raises it. A lower
 one is ignored: fix the issue's Risk field instead. A change to
 `.github/workflows` adds an item for the reviewer at any level, and a changed
-env file adds one for the author.
+env file adds one for the author. A standards sync that is an exact copy of the
+templates (the org App's `standards / exact` on its head) does not get the
+workflow item: a reviewer read those lines in the template. A sync an agent
+edited, or one with a commit pushed on top, still does.
 
 The comment has one section per role, each ending in a submit box. A tick on
 an item counts for nothing until its section is submitted. Whoever ticks the

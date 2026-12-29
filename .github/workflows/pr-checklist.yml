@@ -146,17 +146,18 @@ jobs:
           large-lines:     ${{ inputs.large-lines }}
 
       # The App reads the history, with the head commit's tree a submit is held
-      # to (contents: read), and writes the comment. Members: read only
-      # when the `review_team` repository property names the team whose members
-      # submit the reviewer's section, or the payload carries no properties. An
-      # App not granted Members yet still gets a token (`members` is "false").
+      # to (contents: read) and the standards sync's statuses, and writes the
+      # comment. Members: read only when the `review_team` repository property
+      # names the team whose members submit the reviewer's section, or the
+      # payload carries no properties. An App not granted Members yet still gets
+      # a token (`members` is "false").
       - id: app
         if: steps.level.outcome == 'success'
         uses: dodi-smart/.github/actions/app-token@v1
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
-          permissions: ${{ format('contents:read issues:write pull-requests:write{0}', (github.event.repository.custom_properties.review_team || !github.event.repository.custom_properties) && ' members:read' || '') }}
+          permissions: ${{ format('contents:read issues:write pull-requests:write statuses:read{0}', (github.event.repository.custom_properties.review_team || !github.event.repository.custom_properties) && ' members:read' || '') }}
 
       - if: steps.app.outcome == 'success' && steps.app.outputs.token == ''
         run: echo "::warning title=pr-checklist::GH_APP_CLIENT_ID is not set, so the checklist was neither graded nor written. Only the org App writes it, because its versions in the edit history are what a run trusts."

@@ -29,6 +29,12 @@
 # null means the fact could not be read: the box keeps the state the App last
 # wrote.
 #
+# An item with `when.exact-sync: false` is left out of a standards sync that is
+# an exact copy of the templates, because its lines were reviewed in the
+# template. exact_sync below says what counts as one, and any doubt keeps the
+# item. The App posts that status just after it opens the pull request, so the
+# first list may still hold the item; the run after PR Checks drops it.
+#
 # Every other role gets a section that ends in its submit box. A tick on an
 # item counts for nothing until the section is submitted. Ticking submit hands
 # in the section as it stands at that edit, and whoever ticked it vouches for
@@ -82,6 +88,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TASKS="$HERE/tasks.sh"
+STATUSES_SH="$HERE/../merge-gate/statuses.sh"
 LEVEL_SH="$HERE/../pr-level/level.sh"
 FACTORY="$HERE/../factory/factory.sh"
 DEFAULTS="${DEFAULTS:-$HERE/../../checklists/default.yml}"
@@ -105,11 +112,30 @@ fetch_override() {
   rm -f "$err"
 }
 
-# build: env LEVEL PHASE LABELS (JSON) TYPE FILES_PATH, OVERRIDE_PATH (a YAML file
-# or empty). Every item comes out with all fields set, verify normalised, and
-# its role: `auto` when a script ticks it, else its `who`. The
-# ids submit-* and reopen-* are the sections' own boxes, so an item with one is
-# dropped.
+# exact_sync: env PR_PATH APP_SLUG REPO. `true` when the pull request is the
+# App's own standards sync into the default branch and the App's newest
+# `standards / exact` on the head is success, as merge-gate reads it; else
+# `false`, also when the statuses cannot be read. A push has a new head with no
+# status, so it is never exact. Other pull requests cost no API call.
+exact_sync() {
+  local sha statuses bot="${APP_SLUG:-}"
+  [ -n "$bot" ] && [ -n "${PR_PATH:-}" ] || { echo false; return; }
+  bot="${bot%"[bot]"}[bot]"
+  sha=$(jq -r --arg bot "$bot" 'select(.head.ref == "chore/standards-sync" and .user.login == $bot
+          and .base.ref != null and .base.ref == .base.repo.default_branch) | .head.sha // empty' "$PR_PATH")
+  [ -n "$sha" ] || { echo false; return; }
+  if ! statuses=$("$STATUSES_SH" read "$REPO" "$sha"); then
+    echo "::warning title=pr-checklist::could not read the statuses on $sha, so the sync is not taken as an exact copy" >&2
+    echo false; return
+  fi
+  if [ "$("$STATUSES_SH" app 'standards / exact' "$bot" <<<"$statuses")" = success ]; then echo true; else echo false; fi
+}
+
+# build: env LEVEL PHASE LABELS (JSON) TYPE FILES_PATH EXACT_SYNC (true or
+# false, the default), OVERRIDE_PATH (a YAML file or empty). Every item comes out
+# with all fields set, verify normalised, and its role: `auto` when a script
+# ticks it, else its `who`. The ids submit-* and reopen-* are the sections' own
+# boxes, so an item with one is dropped.
 build() {
   local defaults override='{}' files='[]'
   defaults=$(yq -o=json '.' "$DEFAULTS")
@@ -121,7 +147,7 @@ build() {
   [ -z "${FILES_PATH:-}" ] || [ ! -s "$FILES_PATH" ] || files=$(jq -Rn '[inputs | select(length > 0)]' < "$FILES_PATH")
   # shellcheck disable=SC2016  # jq variables
   jq -c --argjson o "$override" --argjson files "$files" --argjson labels "${LABELS:-[]}" \
-        --arg level "${LEVEL:?}" --arg phase "${PHASE:-pre}" --arg type "${TYPE:-}" --arg verifiers "$VERIFIERS" '
+        --arg level "${LEVEL:?}" --arg phase "${PHASE:-pre}" --arg type "${TYPE:-}" --arg exact "${EXACT_SYNC:-false}" --arg verifiers "$VERIFIERS" '
     def list: if . == null then [] elif type == "array" then . else [.] end;
     ($verifiers | split(" ")) as $known
     | (.items // []) as $base
@@ -142,7 +168,8 @@ build() {
           | select(.phase == $phase and (.levels | index($level)))
           | select(.when.paths as $re | ($re == null) or ($files | length == 0) or any($files[]; test($re)))
           | select(.when.label as $re | ($re == null) or any($labels[]; test($re)))
-          | select((.when.type == null) or ((.when.type | list) | index($type))))' <<<"$defaults"
+          | select((.when.type == null) or ((.when.type | list) | index($type)))
+          | select((.when."exact-sync" == null) or ((.when."exact-sync" | tostring) == $exact)))' <<<"$defaults"
 }
 
 # verify: env ITEMS (build's JSON), PR_PATH, ISSUE, REPO, REQUIRED_CHECK.
@@ -390,7 +417,7 @@ run() {
   fi
   [ -n "${OVERRIDE_PATH:-}" ] || OVERRIDE_PATH=$(fetch_override)
   export OVERRIDE_PATH
-  items=$(build)
+  items=$(EXACT_SYNC=$(exact_sync) build)
   TEAM=$(team); export TEAM
   # Who submits the reviewer's section: team, writers (the token cannot read
   # the team), anyone (no team set) or nobody (the team could not be read).

@@ -73,7 +73,7 @@ inputs:
     default: ${{ github.repository }}
   token:
     description: >-
-      Reads the pull request, its commits and check runs, the override, the
+      Reads the pull request, its commits, statuses and check runs, the override, the
       comment's edit history, and the review team's members (the org App's
       token with Members: read, when a team is set)
     default: ${{ github.token }}

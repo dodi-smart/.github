@@ -24,6 +24,8 @@
 #                paths  ERE, any changed file matches
 #                label  ERE, any label on the pull request matches
 #                type   the linked issue's type, one name or a list
+#                exact-sync  false: left out of a standards sync that is an exact
+#                       copy of the templates, whose lines were reviewed there
 #   who        author | reviewer | anyone: the section it is in, which counts
 #              once someone that role allows ticks its submit box
 #   verify     an automatic check that ticks it, in the script's own section
@@ -116,7 +118,8 @@ items:
     text: A reviewer read the workflow change line by line
     phase: pre
     levels: [L0, L1, L2, L3]
-    when: { paths: '^\.github/workflows/' }
+    # Not on an exact copy of the templates: a reviewer read these lines there.
+    when: { paths: '^\.github/workflows/', exact-sync: false }
     who: reviewer
     verify: none
     mandatory: true

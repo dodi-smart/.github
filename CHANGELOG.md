@@ -1,3 +1,9 @@
+## [1.70.1](https://github.com/dodi-smart/.github/compare/v1.70.0...v1.70.1) (2026-12-29)
+
+### 🐛 Bug Fixes
+
+* **merge-gate:** merge an exact standards sync without the AI review ([43ba0c7](https://github.com/dodi-smart/.github/commit/43ba0c7581d2039756e90f0b7ec7ed258f4d833a))
+
 ## [1.70.0](https://github.com/dodi-smart/.github/compare/v1.69.9...v1.70.0) (2026-12-28)
 
 ### ✨ Features

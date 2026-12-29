@@ -93,12 +93,12 @@ jobs:
          && steps.pr.outputs.head-sha || '' }}
       head-ref: ${{ steps.pr.outputs.head-ref }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.70.2
         with:
           selector: light
 
       - id: gate
-        uses: dodi-smart/.github/actions/agent-gate@v1
+        uses: dodi-smart/.github/actions/agent-gate@pinned/v1.70.2
         with:
           # An issue and a PR keep their labels in different places. Whichever
           # is absent is an empty list, so the kill switch reads the right one.
@@ -120,7 +120,7 @@ jobs:
       # The head publish may push to, read before the agent starts.
       - id: pr
         if: steps.gate.outputs.proceed == 'true' && (github.event.issue.pull_request || github.event.pull_request)
-        uses: dodi-smart/.github/actions/pr-facts@v1
+        uses: dodi-smart/.github/actions/pr-facts@pinned/v1.70.2
         with:
           number: ${{ github.event.issue.number || github.event.pull_request.number }}
 
@@ -128,7 +128,7 @@ jobs:
       # reserved-verb mention picks no runner.
       - id: pick
         if: steps.gate.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/pick-runner@v1
+        uses: dodi-smart/.github/actions/pick-runner@pinned/v1.70.2
         with:
           weight:             ${{ inputs.runner-weight }}
           labels:             ${{ inputs.runner-labels }}
@@ -148,7 +148,7 @@ jobs:
     outputs:
       why: ${{ steps.agent.outputs.why }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.70.2
         with:
           selector: ${{ needs.gate.outputs.runner }}
 
@@ -165,7 +165,7 @@ jobs:
           git config user.email '41898282+claude[bot]@users.noreply.github.com'
 
       - id: agent
-        uses: dodi-smart/.github/actions/run-agent@v1
+        uses: dodi-smart/.github/actions/run-agent@pinned/v1.70.2
         env:
           NUMBER: ${{ needs.gate.outputs.number }}
           KIND: ${{ (github.event.issue.pull_request || github.event.pull_request) && 'pull request' || 'issue' }}
@@ -230,7 +230,7 @@ jobs:
             answer, name files as path:line, and leave out what you did to find it.
 
       - if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
-        uses: dodi-smart/.github/actions/agent-handoff@v1
+        uses: dodi-smart/.github/actions/agent-handoff@pinned/v1.70.2
         with:
           command:    pack
           name:       claude-assist-reply
@@ -252,12 +252,12 @@ jobs:
     permissions:
       contents: read           # the push and the comment use the App token
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.70.2
         with:
           selector: light
 
       # The agent's job may have been the last one on this runner.
-      - uses: dodi-smart/.github/actions/fresh-git@v1
+      - uses: dodi-smart/.github/actions/fresh-git@pinned/v1.70.2
 
       # Every file's content is fetched here: push-round compares versions of a
       # file, and no credentials persist to fetch one later.
@@ -269,7 +269,7 @@ jobs:
           persist-credentials: false
 
       - id: round
-        uses: dodi-smart/.github/actions/agent-handoff@v1
+        uses: dodi-smart/.github/actions/agent-handoff@pinned/v1.70.2
         with:
           command:    intake
           name:       claude-assist-reply
@@ -283,7 +283,7 @@ jobs:
       # trailer of its own, which nothing counts.
       - id: push
         if: ${{ !cancelled() && steps.round.outcome == 'success' && steps.round.outputs.refused == '' && steps.round.outputs.commits != '0' }}
-        uses: dodi-smart/.github/actions/push-round@v1
+        uses: dodi-smart/.github/actions/push-round@pinned/v1.70.2
         with:
           base-sha:     ${{ needs.gate.outputs.head-sha }}
           head-ref:     ${{ needs.gate.outputs.head-ref }}
@@ -301,7 +301,7 @@ jobs:
 
       - id: app
         if: ${{ !cancelled() }}
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.70.2
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}

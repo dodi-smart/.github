@@ -89,9 +89,10 @@ on:
       # runner when either is on, even with `single-job`: they check the commit
       # messages and the knowledge layer, not the files.
       #
-      # `docs_only` is always `false` on `workflow_dispatch`, and whenever the
-      # changed files cannot be listed in full (an API error, or the 3000-file
-      # cap): a skip is only ever a positive claim, never the fallback.
+      # On a push the files are the ones that push changed. `docs_only` is always
+      # `false` on any other event, and whenever actions/changed-files cannot tell
+      # (a new branch, a force push, an API error, a list at the API's cap): a skip
+      # is only ever a positive claim, never the fallback.
       docs-only-paths:
         type: string
         default: |-
@@ -192,7 +193,7 @@ jobs:
     name: Pick runner
     runs-on: ${{ fromJSON((github.event.repository.private && !github.event.pull_request.head.repo.fork) && '["self-hosted","Linux","control"]' || '"ubuntu-latest"') }}
     timeout-minutes: 10
-    permissions: { contents: read, pull-requests: read }   # pull-requests: the changed-files listing
+    permissions: { contents: read, pull-requests: read }   # the changed-files listing: pull-requests on a pull request, contents on a push
     outputs:
       docs_only: ${{ steps.docs.outputs.all-matched }}
       lanes:     ${{ steps.plan.outputs.lanes }}
@@ -232,11 +233,12 @@ jobs:
           build: ${{ inputs.build }}
 
       # `all-matched` is `true` only when the whole list was read and every file
-      # matches; any doubt (no PR, API error, empty list, the cap) is `false`.
+      # matches; any doubt (no PR or push, API error, empty list, the cap) is `false`.
       - id: docs
         uses: dodi-smart/.github/actions/changed-files@v1
         with:
           patterns: ${{ inputs.docs-only-paths }}
+          on-push: true
 
       # Fails a pull request that lowers a version its base already has, from
       # the list just read (actions/version-guard).

@@ -1,8 +1,8 @@
-# List a pull request's changed files through the API, so a job that only needs
-# the list does not clone the whole history for `git diff`.
+# List a pull request's changed files (and, on request, a push's) through the API,
+# so a job that only needs the list does not clone the whole history for `git diff`.
 # Thin wrapper; the reasoning is in changed-files.sh.
 name: Changed files
-description: List a pull request's changed files without a checkout, and say whether any match a set of globs.
+description: List a pull request's or a push's changed files without a checkout, and say whether any match a set of globs.
 
 inputs:
   patterns:
@@ -14,13 +14,19 @@ inputs:
   number:
     description: >-
       Pull request number. Empty (any event that is not a pull request) means
-      there is nothing to diff, so `matched` is `true`.
+      there is nothing to diff, so `matched` is `true`, unless `on-push` applies.
     default: ${{ github.event.pull_request.number }}
+  on-push:
+    description: >-
+      `true` also lists the files of a `push` event, from its `before` to its
+      `after`. Off by default, so on a push `matched` stays `true`. The list is
+      what that one push changed, not what changed since the last green run.
+    default: "false"
   repository:
     description: 'owner/repo'
     default: ${{ github.repository }}
   token:
-    description: 'Token to read the pull request with. Needs pull-requests: read.'
+    description: 'Token to read the list with. Needs pull-requests: read, and contents: read for `on-push`.'
     default: ${{ github.token }}
 
 outputs:
@@ -39,21 +45,20 @@ outputs:
     description: >-
       `true` when any changed file matches `patterns`, and whenever that cannot be
       told: no pull request, no filter, an unreadable or empty diff, or a diff at
-      the API's 3000-file cap. `false` only when every changed file was read and
+      the API's cap (3000 files, 300 on a push). With `on-push`, also a push that
+      creates a branch or is not simply ahead of `before`. `false` only when every changed file was read and
       none matches. Skip work on `false` alone.
     value: ${{ steps.list.outputs.matched }}
   all-matched:
     description: >-
       `true` only when the whole list was read and every changed file matches
       `patterns`, for a skip that needs every file inside the paths (a docs-only
-      change). `false` on every doubt: no pull request, no filter, an unreadable
-      or empty diff, or a diff at the API's 3000-file cap. Skip work on `true`
-      alone.
+      change). `false` on every doubt `matched` lists. Skip work on `true` alone.
     value: ${{ steps.list.outputs.all-matched }}
   complete:
     description: >-
-      `true` only when the whole list was read: a pull request, no API error, not
-      empty, and below the API's 3000-file cap. For a caller that works from
+      `true` only when the whole list was read: a pull request, or a push with
+      `on-push`, no API error, not empty, and below the API's cap. For a caller that works from
       `files` itself and must not mistake a cut-off or missing list for the whole
       diff. `false` on every doubt, whatever `patterns` is.
     value: ${{ steps.list.outputs.complete }}
@@ -66,6 +71,10 @@ runs:
       env:
         REPO:     ${{ inputs.repository }}
         NUMBER:   ${{ inputs.number }}
+        ON_PUSH:  ${{ inputs.on-push }}
+        EVENT:    ${{ github.event_name }}
+        BEFORE:   ${{ github.event.before }}
+        AFTER:    ${{ github.event.after }}
         PATTERNS: ${{ inputs.patterns }}
         GH_TOKEN: ${{ inputs.token }}
         ACTION_PATH: ${{ github.action_path }}

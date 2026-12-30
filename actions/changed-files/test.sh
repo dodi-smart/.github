@@ -15,7 +15,14 @@ mkdir "$WORK/bin"
 cat > "$WORK/bin/gh" <<'GH'
 #!/usr/bin/env bash
 [ -z "${FAKE_GH_FAIL:-}" ] || { echo "HTTP 403" >&2; exit 1; }
-cat "$FAKE_GH_FILE"
+[ -z "${FAKE_GH_LOG:-}" ] || printf '%s\n' "$*" >> "$FAKE_GH_LOG"
+case "$*" in
+  */compare/*)
+    # The real endpoint answers with JSON, so the script's own filter runs on it.
+    while [ $# -gt 0 ]; do [ "$1" != --jq ] || { filter="$2"; break; }; shift; done
+    jq -r "$filter" "$FAKE_GH_FILE" ;;
+  *) cat "$FAKE_GH_FILE" ;;
+esac
 GH
 chmod +x "$WORK/bin/gh"
 
@@ -119,6 +126,73 @@ run "an empty diff runs"               true  "$WORK/empty"      NUMBER=1 PATTERN
 run "an unreadable diff runs"          true  "$WORK/irrelevant" NUMBER=1 PATTERNS="$P" FAKE_GH_FAIL=1
 run "one under the cap still skips"    false "$WORK/just-under" NUMBER=1 PATTERNS="$P"
 run "the cap counts as matched"        true  "$WORK/at-cap"     NUMBER=1 PATTERNS="$P"
+
+# --- a push, opt-in through `on-push`. Same rule: every doubt is `matched=true`
+# and `all-matched=false`, so the work runs.
+A=1111111111111111111111111111111111111111
+B=2222222222222222222222222222222222222222
+Z=0000000000000000000000000000000000000000
+# $1 fixture, $2 compare status, then one `name` or `name<TAB>old name` per file.
+compare() {
+  local file="$1" status="$2"; shift 2
+  printf '%s\n' "$@" | jq -Rn --arg s "$status" '{status: $s, files: [inputs | select(. != "") | split("\t")
+    | {filename: .[0]} + (if .[1] then {previous_filename: .[1]} else {} end)]}' > "$WORK/$file"
+}
+# $1 name, $2 matched, $3 all-matched, $4 complete, $5 fixture, extra env after.
+push() {
+  local name="push: $1" m="$2" a="$3" c="$4" f="$5"; shift 5
+  WANT_ALL="$a" WANT_COMPLETE="$c" run "$name" "$m" "$WORK/$f" \
+    EVENT=push ON_PUSH=true NUMBER= BEFORE="$A" AFTER="$B" PATTERNS="$D" "$@"
+}
+compare c-docs       ahead     README.md docs/a.png
+compare c-mixed      ahead     README.md src/a.ts
+compare c-code       ahead     src/a.ts
+compare c-into-docs  ahead     $'docs/a.ts\tsrc/a.ts'
+compare c-out-docs   ahead     $'src/a.ts\tdocs/a.md'
+compare c-empty      ahead
+compare c-diverged   diverged  README.md
+compare c-behind     behind    README.md
+compare c-identical  identical README.md
+many=(); for i in $(seq 1 300); do many+=("docs/$i.md"); done
+compare c-at-cap     ahead     "${many[@]}"
+compare c-under-cap  ahead     "${many[@]:1}"
+echo '{"status": "ahead"}' > "$WORK/c-no-files"
+echo 'not json'            > "$WORK/c-garbage"
+
+: > "$WORK/calls"
+push "every file inside the paths"         true  true  true  c-docs FAKE_GH_LOG="$WORK/calls"
+# The files are on the first page only, whatever the page size, so one call has them all.
+if [ "$(grep -c . "$WORK/calls")" = 1 ] && grep -qF "repos/o/r/compare/$A...$B" "$WORK/calls" && ! grep -q -- '--paginate' "$WORK/calls"; then
+  ok "push: one compare call, before...after, unpaged"
+else
+  bad "push: one compare call, before...after, unpaged" "$(cat "$WORK/calls")"
+fi
+push "one file outside"                    true  false true  c-mixed
+push "no file inside"                      false false true  c-code
+push "a file renamed into the paths"       true  false true  c-into-docs
+push "a file renamed out of the paths"     true  false true  c-out-docs
+push "one under the cap still skips"       true  true  true  c-under-cap
+push "no patterns"                         true  false true  c-docs PATTERNS=
+push "the file cap is a doubt"             true  false false c-at-cap
+push "an empty list is a doubt"            true  false false c-empty
+push "no file list is a doubt"             true  false false c-no-files
+push "a diverged compare (force push)"     true  false false c-diverged
+push "a push back to an older commit"      true  false false c-behind
+push "an identical compare"                true  false false c-identical
+push "an API error is a doubt"             true  false false c-docs FAKE_GH_FAIL=1
+push "an answer that is not JSON"          true  false false c-garbage
+push "an all-zero before (new branch)"     true  false false c-docs BEFORE="$Z"
+push "an all-zero after (deleted branch)"  true  false false c-docs AFTER="$Z"
+push "no before"                           true  false false c-docs BEFORE=
+push "a before that is not a commit id"    true  false false c-docs BEFORE=main
+push "off by default"                      true  false false c-docs ON_PUSH=false
+# `before` and `after` are also in a pull request's `synchronize` payload.
+push "another event is not a push"         true  false false c-docs EVENT=workflow_dispatch
+
+# A pull request number wins, so the input changes nothing on a pull request.
+printf 'README.md\t\n' > "$WORK/pr-docs"
+WANT_ALL=true WANT_COMPLETE=true run "on-push leaves a pull request alone" true "$WORK/pr-docs" \
+  EVENT=pull_request ON_PUSH=true NUMBER=1 BEFORE="$A" AFTER="$B" PATTERNS="$D"
 
 # The list a caller reads: both names of a rename, once each, sorted.
 out="$WORK/out"; : > "$out"

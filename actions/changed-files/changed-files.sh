@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# List a pull request's changed files through the API, with no checkout, and say
-# whether any of them matches a set of globs.
+# List a pull request's changed files, or with ON_PUSH a push's, through the API,
+# with no checkout, and say whether any of them matches a set of globs.
 #
 # A skip built on this must be a positive claim: "every changed file is outside
 # these paths". So every doubt resolves to `matched=true`, which runs the work:
 # no pull request number, a diff the API could not return, an empty diff, and a
-# diff at the API's 3000-file cap, where the list is cut off and a file that
-# matters could be past the cut.
+# diff at the API's file cap, where the list is cut off and a file that matters
+# could be past the cut. On a push, so does a `before` that is all zeros (a new
+# branch) or that `after` is not simply ahead of (a force push).
 #
 # `all-matched` is the same claim turned round, for a skip that needs EVERY file
 # inside the paths (a docs-only change). It is `true` only when the list was read
@@ -20,9 +21,6 @@
 # all-matched/complete to $GITHUB_OUTPUT. action.yml is a thin wrapper; test.sh runs `--names`, `--match`
 # and `--all` directly.
 set -euo pipefail
-
-# Where the API stops listing files, however many pages you ask for.
-CAP=3000
 
 # `filename<TAB>previous_filename` lines on stdin -> one path per line. A rename
 # counts under both names, since the old path leaving a directory is a change to it.
@@ -95,14 +93,40 @@ finish() { # matched, files, all-matched (false unless given), complete (false u
   exit 0
 }
 
-if [ -z "${NUMBER:-}" ]; then
-  echo "::notice::not a pull request, so nothing to diff; treating the change as matching"
-  finish true ""
-fi
+# A commit id, and not the all-zero one a created or deleted branch has.
+is_commit() { [[ "$1" =~ ^[0-9a-f]{40,64}$ && ! "$1" =~ ^0+$ ]]; }
 
-if ! entries=$(gh api --paginate "repos/$REPO/pulls/$NUMBER/files?per_page=100" \
-  --jq '.[] | [.filename, (.previous_filename // "")] | @tsv'); then
-  echo "::warning::could not list the files of $REPO#$NUMBER (the token needs pull-requests: read); treating the change as matching"
+if [ -n "${NUMBER:-}" ]; then
+  what="pull request" cap=3000   # `cap`: where the API stops listing files, however many pages you ask for
+  if ! entries=$(gh api --paginate "repos/$REPO/pulls/$NUMBER/files?per_page=100" \
+    --jq '.[] | [.filename, (.previous_filename // "")] | @tsv'); then
+    echo "::warning::could not list the files of $REPO#$NUMBER (the token needs pull-requests: read); treating the change as matching"
+    finish true ""
+  fi
+elif [ "${ON_PUSH:-}" = true ] && [ "${EVENT:-}" = push ]; then
+  what="push" cap=300
+  before="${BEFORE:-}" after="${AFTER:-}"
+  if ! is_commit "$before" || ! is_commit "$after"; then
+    echo "::notice::the push has no commit before or after it to compare; treating the change as matching"
+    finish true ""
+  fi
+  # Page 1 holds every file the endpoint will ever list, whatever `per_page` is:
+  # paging moves through the commits, which nothing here reads.
+  if ! entries=$(gh api "repos/$REPO/compare/$before...$after?per_page=1" \
+    --jq '.status, (.files[]? | [.filename, (.previous_filename // "")] | @tsv)'); then
+    echo "::warning::could not compare $before...$after in $REPO (the token needs contents: read); treating the change as matching"
+    finish true ""
+  fi
+  # The compare starts at the merge base, so it is the push only when `after` is
+  # ahead of `before`. After a force push it leaves out what the push dropped.
+  status="${entries%%$'\n'*}"
+  if [ "$status" != ahead ]; then
+    echo "::notice::the push is not ahead of the commit before it ($status); treating the change as matching"
+    finish true ""
+  fi
+  entries="${entries#"$status"}"
+else
+  echo "::notice::not a pull request, so nothing to diff; treating the change as matching"
   finish true ""
 fi
 
@@ -112,11 +136,11 @@ echo "$count changed file(s)"
 [ -z "$files" ] || printf '%s\n' "$files"
 
 if [ "$count" -eq 0 ]; then
-  echo "::notice::the pull request lists no files; treating the change as matching"
+  echo "::notice::the $what lists no files; treating the change as matching"
   finish true ""
 fi
-if [ "$count" -ge "$CAP" ]; then
-  echo "::notice::the pull request has $CAP files or more, which is where the API stops listing; treating the change as matching"
+if [ "$count" -ge "$cap" ]; then
+  echo "::notice::the $what has $cap files or more, which is where the API stops listing; treating the change as matching"
   finish true "$files"
 fi
 if [ -z "$(printf '%s' "${PATTERNS:-}" | tr -d '[:space:]')" ]; then

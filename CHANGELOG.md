@@ -1,3 +1,9 @@
+## [1.71.0](https://github.com/dodi-smart/.github/compare/v1.70.4...v1.71.0) (2026-12-30)
+
+### ✨ Features
+
+* **changed-files,pr-checks:** skip a docs-only change on a push too ([#327](https://github.com/dodi-smart/.github/issues/327)) ([94527f8](https://github.com/dodi-smart/.github/commit/94527f8b9cfb0442c55ac8f703dc5a685ed2d05f))
+
 ## [1.70.4](https://github.com/dodi-smart/.github/compare/v1.70.3...v1.70.4) (2026-12-30)
 
 ### ⬆️ Dependencies

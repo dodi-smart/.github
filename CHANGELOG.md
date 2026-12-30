@@ -1,3 +1,9 @@
+## [1.70.3](https://github.com/dodi-smart/.github/compare/v1.70.2...v1.70.3) (2026-12-30)
+
+### 🐛 Bug Fixes
+
+* **app-token:** mint a token on macOS runners too ([6727270](https://github.com/dodi-smart/.github/commit/672727070ca91ecefa6f60bd1f70a9a5b03aba40))
+
 ## [1.70.2](https://github.com/dodi-smart/.github/compare/v1.70.1...v1.70.2) (2026-12-29)
 
 ### 🐛 Bug Fixes

@@ -1634,22 +1634,36 @@ jobs:
         run: |
           set -euo pipefail
           python3 -c "
-          import sys, yaml
+          import glob, sys
+          from lib import load, uses
           errors = []
-          doc = yaml.safe_load(open('.github/workflows/pr-checks.yml'))
+          doc = load('.github/workflows/pr-checks.yml')
           if doc.get('permissions') != {'contents': 'read'}:
               errors.append('pr-checks.yml needs workflow-level permissions: {contents: read}, so a job with no block of its own gets no more.')
           # The docs-only decision reads the API, never a clone: a hosted job
           # that clones to list files is the cost this replaced.
-          pick = yaml.safe_load(open('.github/workflows/pr-checks.yml'))['jobs']['pick']
-          gate = yaml.safe_load(open('.github/workflows/pr-review.yml'))['jobs']['gate']
+          pick = doc['jobs']['pick']
+          gate = load('.github/workflows/pr-review.yml')['jobs']['gate']
           for label, job in (('pr-checks pick', pick), ('pr-review gate', gate)):
-              if any(str(st.get('uses', '')).startswith('actions/checkout@') for st in job['steps']):
+              if any(uses(st).startswith('actions/checkout@') for st in job['steps']):
                   errors.append('the ' + label + ' job has a checkout; it lists changed files through actions/changed-files, which needs no clone.')
-              if not any('actions/changed-files@' in str(st.get('uses', '')) for st in job['steps']):
+              if not any('actions/changed-files@' in uses(st) for st in job['steps']):
                   errors.append('the ' + label + ' job must list changed files with actions/changed-files.')
           if 'all-matched' not in str(pick['outputs']['docs_only']):
               errors.append('pick.docs_only must come from changed-files all-matched, so only a fully read list can skip the checks.')
+          # Listing a push is opt-in, and the docs-only step is the one user. Any
+          # other would start to see files, and to skip, on a push.
+          on_push = []
+          for f in sorted(glob.glob('.github/workflows/*.yml') + glob.glob('actions/*/action.yml')):
+              d = load(f)
+              for job in list((d.get('jobs') or {}).values()) + [d.get('runs') or {}]:
+                  on_push += [(f, st.get('id'), st['with']['on-push']) for st in job.get('steps') or []
+                              if 'actions/changed-files@' in uses(st) and 'on-push' in (st.get('with') or {})]
+          if on_push != [('.github/workflows/pr-checks.yml', 'docs', True)]:
+              errors.append('only the docs step of pr-checks sets on-push on changed-files, to true, found ' + repr(on_push))
+          default = load('actions/changed-files/action.yml')['inputs']['on-push'].get('default')
+          if default != 'false':
+              errors.append('changed-files on-push must default to false, found ' + repr(default))
           if errors:
               sys.exit('::error::' + ' '.join(errors))
           print('pr-checks holds contents: read at workflow level, pick and the gate clone nothing')
@@ -2841,7 +2855,7 @@ jobs:
           if pick.get('permissions', {}).get('pull-requests') != 'read':
               errors.append('pick needs pull-requests: read, which the target guard reads the commits with')
           if pick.get('permissions', {}).get('contents') != 'read':
-              errors.append('pick needs contents: read, which the version guard reads the version files with')
+              errors.append('pick needs contents: read, which the version guard reads the version files with and changed-files compares a push with')
           inp = doc[True]['workflow_call']['inputs'].get('release-branch')
           if not inp or inp.get('type') != 'string' or inp.get('default') != 'main':
               errors.append('pr-checks needs a string input release-branch defaulting to main')

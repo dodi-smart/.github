@@ -546,7 +546,7 @@ Renovate marker, and a bump releases as `chore(deps)`.
 | `actions/pr-checks-plan` | Decides which lanes (legs of the `lanes` matrix job) a `pr-checks.yml` run needs, each with its runner, phases and opt-in steps, from the inputs and what `pick` found. Bash and jq, no checkout. Internal to that workflow |
 | `actions/pr-checks-summary` | The verdict of `pr-checks.yml`'s `PR Checks` job: fails when a job in the `needs` context failed or was cancelled, leaves out named advisory jobs, and prints the result. `supabase-checks.yml`'s `Supabase Checks` job calls it too, with `label: supabase-checks` |
 | `actions/hk-check` | Installs the repo's mise tools, runs `hk check --all --sarif`, appends the output to the job summary, warns on a SARIF file that is not valid JSON, and keeps the SARIF as an artifact. What `pr-checks.yml`'s `hk: true` runs |
-| `actions/changed-files` | A pull request's changed files through the API, with no checkout, and whether any, or every one, match a set of globs. Pure bash: it needs `gh` and nothing else |
+| `actions/changed-files` | A pull request's, or on request a push's, changed files through the API, with no checkout, and whether any, or every one, match a set of globs. Pure bash: it needs `gh` and nothing else |
 | `actions/target-guard` | Fails a pull request into the release branch (`main`, when it is not the default branch) unless it is the default branch merged in, or a security patch (`fix/security-*` or Renovate's `[SECURITY]` update, a conventional `fix`, no `feat` or breaking commit) in a repo whose `security_hotfix` property is `enabled`. Outputs `verdict` (`skip`, `release`, `lane`, `reject`) and `reason`. Anything it cannot read is a reject. Needs `gh`, `jq` and metadata plus pull-requests read. What `pr-checks.yml`'s `pick` job runs; see [The release branch only gets releases](#the-release-branch-only-gets-releases) |
 | `actions/version-guard` | Fails a pull request that sets a version lower than its base already has, for the version keys the pull request itself changes (so a branch cut before the base's last prerelease passes). Takes `actions/changed-files`' `files` and `complete`, reads the changed version files through the API, and treats an incomplete list or an unreadable file as a warning, not a block. Outputs `verdict` (`skip`, `pass`, `reject`). `versions.pl` holds the version files and the comparison, shared with `actions/backmerge`. What `pr-checks.yml`'s `pick` job runs after its docs-only listing |
 | `actions/migration-lint` | Lints the `*.sql` migrations a pull request added or changed with a pinned squawk, as annotations. Advisory unless `blocking: true`; squawk failing to install or run always fails it. What `supabase-checks.yml`'s `migration-lint` job calls. The caller checks out first |
@@ -572,13 +572,17 @@ and outputs `files` (one path per line, a rename under both names), `matched`
 and `all-matched`. Skip work only when `matched` is `false`. It is `true`
 whenever the answer cannot be known. That covers an event that is not a pull
 request, no `patterns`, an empty or unreadable list, and a list at the API's
-3000-file cap, which is cut off. `all-matched` is the opposite claim, for a
+cap (3000 files, 300 on a push), which is cut off. `all-matched` is the opposite claim, for a
 skip that needs every file inside the paths (a docs-only change): it is `true`
 only when the whole list was read and every file matches, and `false` on every
 one of those doubts. Skip work on `all-matched` only when it is `true`.
 `complete` is for a caller that works from `files` itself: `true` only when the
-whole list was read (a pull request, no API error, not empty, below the cap),
+whole list was read (no API error, not empty, below the cap),
 whatever `patterns` is. The token needs `pull-requests: read`.
+
+`on-push: true` also lists the files of a `push` event, by comparing the commit
+before the push with the one after it. It needs `contents: read`, and it is off by
+default. A push that creates a branch and a force push are doubts like the ones above.
 
 ```yaml
 - id: changes
@@ -1115,7 +1119,8 @@ largest single process, so a build that forks many workers reads low.
 
 `pick` also decides whether the change is docs-only: every file the PR touches
 must match one of `docs-only-paths` (newline-separated globs, default `**.md`
-and `docs/**`), read from the pull request's file list through the API. When it is, no lane
+and `docs/**`), read from the pull request's file list through the API, or on a
+push from the files that push changed. When it is, no lane
 runs but `checks`, and that only to carry `commitlint` and zavet when they are on,
 with no install or other phase, on the light runner even with `single-job`, because
 the commit messages and the knowledge layer are not the files. The default catches a Markdown-only change; widen it
@@ -1129,10 +1134,22 @@ with:
     design/**
 ```
 
-A skip is only ever a positive finding. On `workflow_dispatch`, or whenever the
-file list cannot be read in full (an API error, or a pull request of 3000 files
-or more, where the API stops listing), `docs_only` is `false` and every job runs
-as normal.
+A skip is only ever a positive finding. On any event but a pull request or a push,
+and on every doubt `actions/changed-files` has (a new branch, a force push, a list it
+could not read in full), `docs_only` is `false` and every job runs as normal.
+
+On a push the question is what that one push changed, not what changed since the
+last green run. So a code push whose run never finished stays unchecked on the
+branch when a docs-only push follows it, though its pull request did check it. That
+happens when `concurrency` cancels a running push, and also without
+`cancel-in-progress`, because GitHub drops a waiting run when a newer one joins the
+same group. A caller that needs every push checked puts `github.sha` in the group of
+its push runs.
+
+To skip one expensive job and keep the rest, call this workflow from a second job
+with its own `docs-only-paths`. The list then applies to that job alone. Matching has
+no negation, so name each file under `.github/` that is safe to skip. A glob over the
+whole directory would also skip a change to the workflow that runs the build.
 
 `pr-checks.yml` grants `contents: read` at the workflow level, so a job that
 needs more asks for it: `pick` and `lanes` read pull requests (the file list,

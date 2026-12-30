@@ -1,3 +1,9 @@
+## [1.70.4](https://github.com/dodi-smart/.github/compare/v1.70.3...v1.70.4) (2026-12-30)
+
+### ⬆️ Dependencies
+
+* **deps:** update dependency semantic-release to v26.0.3 ([#315](https://github.com/dodi-smart/.github/issues/315)) ([2983d49](https://github.com/dodi-smart/.github/commit/2983d49e011281ca49dd3f9f2f0a6bd8c0219370))
+
 ## [1.70.3](https://github.com/dodi-smart/.github/compare/v1.70.2...v1.70.3) (2026-12-30)
 
 ### 🐛 Bug Fixes

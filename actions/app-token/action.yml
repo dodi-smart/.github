@@ -71,8 +71,8 @@ runs:
         # create-github-app-token takes a comma-separated list; empty means all.
         repos=''
         if [ "$ALL" != true ]; then
-          read -ra more <<<"$MORE"
-          repos=$(printf '%s\n' "$THIS" "${more[@]}" | sed '/^$/d' | sort -u | paste -sd, -)
+          # No array here: under `set -u`, bash 3.2 (macOS) fails on an empty one.
+          repos=$(tr ' ' '\n' <<<"$THIS $MORE" | sed '/^$/d' | sort -u | paste -sd, -)
         fi
         echo "repos=$repos" >> "$GITHUB_OUTPUT"
         for p in contents pull-requests statuses issues checks actions members; do

@@ -94,14 +94,14 @@ jobs:
       checks: read          # the required check run
       statuses: read        # review / verdict and the standards statuses
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.71.3
         with:
           selector: '["self-hosted","Linux","light"]'
 
       # Logs the API budget, off without an endpoint: README, API budget. merge-gate mints
       # the App token itself, so only its errors are seen, not its budget.
       - if: vars.CI_OTLP_ENDPOINT != ''
-        uses: dodi-smart/.github/actions/api-budget@v1
+        uses: dodi-smart/.github/actions/api-budget@pinned/v1.71.3
         with:
           phase:         start
           otlp-endpoint: ${{ vars.CI_OTLP_ENDPOINT }}
@@ -122,7 +122,7 @@ jobs:
             && (startsWith(github.event.branches[0].name, 'renovate/') || startsWith(github.event.branches[0].name, 'dependabot/')))
           || (github.event_name == 'workflow_run'
             && (startsWith(github.event.workflow_run.head_branch, 'renovate/') || startsWith(github.event.workflow_run.head_branch, 'dependabot/'))))
-        uses: dodi-smart/.github/actions/merge-gate@v1
+        uses: dodi-smart/.github/actions/merge-gate@pinned/v1.71.3
         with:
           policy:         deps
           required-check: ${{ inputs.required-check }}
@@ -143,7 +143,7 @@ jobs:
             && github.event.label.name == 'backmerge:regenerated'
             && github.event.pull_request.head.repo.full_name == github.repository
             && startsWith(github.event.pull_request.head.ref, 'chore/backmerge-')))
-        uses: dodi-smart/.github/actions/merge-gate@v1
+        uses: dodi-smart/.github/actions/merge-gate@pinned/v1.71.3
         with:
           policy:         backmerge
           required-check: ${{ inputs.required-check }}
@@ -170,7 +170,7 @@ jobs:
             && github.event.context == 'review / verdict'
             && (startsWith(github.event.branches[0].name, 'fix/security-')
               || startsWith(github.event.branches[0].name, format('renovate/{0}-', inputs.release-branch)))))
-        uses: dodi-smart/.github/actions/merge-gate@v1
+        uses: dodi-smart/.github/actions/merge-gate@pinned/v1.71.3
         with:
           policy:         hotfix
           required-check: ${{ inputs.required-check }}
@@ -190,7 +190,7 @@ jobs:
           || (github.event_name == 'status'
             && contains(fromJson('["review / verdict","standards / verify","standards / render","evidence / gate"]'), github.event.context)
             && github.event.branches[0].name == 'chore/standards-sync'))
-        uses: dodi-smart/.github/actions/merge-gate@v1
+        uses: dodi-smart/.github/actions/merge-gate@pinned/v1.71.3
         with:
           policy:         standards-sync
           required-check: ${{ inputs.required-check }}
@@ -199,7 +199,7 @@ jobs:
           private-key:    ${{ secrets.GH_APP_PRIVATE_KEY }}
 
       - if: always() && vars.CI_OTLP_ENDPOINT != ''
-        uses: dodi-smart/.github/actions/api-budget@v1
+        uses: dodi-smart/.github/actions/api-budget@pinned/v1.71.3
         with:
           phase:         end
           otlp-endpoint: ${{ vars.CI_OTLP_ENDPOINT }}

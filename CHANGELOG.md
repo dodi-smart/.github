@@ -1,3 +1,9 @@
+## [1.71.2](https://github.com/dodi-smart/.github/compare/v1.71.1...v1.71.2) (2026-12-31)
+
+### ⬆️ Dependencies
+
+* **deps:** update dependency conventional-changelog-conventionalcommits to v10.4.3 ([#314](https://github.com/dodi-smart/.github/issues/314)) ([2ab1e82](https://github.com/dodi-smart/.github/commit/2ab1e8282d6cb95b983dd7d2e939293363cdc83d))
+
 ## [1.71.1](https://github.com/dodi-smart/.github/compare/v1.71.0...v1.71.1) (2026-12-31)
 
 ### 🐛 Bug Fixes

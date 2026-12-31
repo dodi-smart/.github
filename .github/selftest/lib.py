@@ -19,6 +19,9 @@ D = '$' + '{{ '
 # The first step of every job that runs on a runner (AGENTS.md has why).
 REPORT = 'actions/runner-report@'
 
+# The two actions that mint an App token.
+MINTS = ('actions/app-token@', 'actions/create-github-app-token@')
+
 
 @functools.cache
 def load(path):

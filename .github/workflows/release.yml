@@ -161,7 +161,10 @@ jobs:
             echo "::warning title=Releasing with GITHUB_TOKEN::GH_APP_CLIENT_ID is not set on this repository, so the release commit is pushed as github-actions[bot]. A branch protected by the org rulesets rejects that push (GH013). Add GH_APP_CLIENT_ID and GH_APP_PRIVATE_KEY, or pass secrets: inherit, to fix."
           fi
 
-      # Not narrowed with permission-*: the push must satisfy the org rulesets the App bypasses.
+      # Unnarrowed: the release commit goes straight to a protected branch, and a
+      # narrowed token has only been seen to pass the rulesets on a merge, not on a
+      # push. A wrong guess here stops every caller's release. What it uses today:
+      # contents, issues, pull-requests and workflows, all write.
       - id: app-token
         if: steps.have-app.outputs.yes == 'true'
         # arbitre ignore=github-app

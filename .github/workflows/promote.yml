@@ -79,14 +79,16 @@ jobs:
             echo "::warning title=Promoting with GITHUB_TOKEN::GH_APP_CLIENT_ID is not set, so the major tag is pushed as github-actions[bot]. GitHub rejects a push that changes workflow files with that token."
           fi
 
-      # Not narrowed with permission-*: the push must satisfy the same rulesets the release does.
+      # The push of the major tag, and the announcement below. The commit the tag
+      # points at changes workflow files, which takes `workflows`.
       - id: app-token
         if: steps.have-app.outputs.yes == 'true'
-        # arbitre ignore=github-app
         uses: actions/create-github-app-token@v3
         with:
-          client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
-          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id:            ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key:          ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permission-contents:  write
+          permission-workflows: write
 
       - name: Promote
         id: promote

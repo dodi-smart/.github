@@ -97,14 +97,16 @@ jobs:
             echo "::warning title=Moving next with GITHUB_TOKEN::GH_APP_CLIENT_ID is not set, so the pinned commit is pushed as github-actions[bot]. GitHub rejects a push that changes workflow files with that token."
           fi
 
-      # Not narrowed with permission-*: the push must satisfy the same rulesets the release does.
+      # The push of the pinned tag and `next`, and nothing else. The commit changes
+      # workflow files, which takes `workflows`.
       - id: app-token
         if: steps.have-app.outputs.yes == 'true'
-        # arbitre ignore=github-app
         uses: actions/create-github-app-token@v3
         with:
-          client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
-          private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          client-id:            ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key:          ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permission-contents:  write
+          permission-workflows: write
 
       # Runs on every push to main, released or not, and is idempotent: it finds
       # the newest release tag reachable from this commit, reuses its pinned

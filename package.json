@@ -11,5 +11,10 @@
   },
   "devDependencies": {
     "semantic-release": "26.0.3"
+  },
+  "overrides": {
+    "@semantic-release/npm": {
+      "npm": "npm:@semantic-release/error@4.0.0"
+    }
   }
 }

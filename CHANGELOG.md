@@ -1,3 +1,9 @@
+## [1.71.3](https://github.com/dodi-smart/.github/compare/v1.71.2...v1.71.3) (2026-12-31)
+
+### 🐛 Bug Fixes
+
+* **issue-triage:** mint the blocker token only for the repos the plan names ([#329](https://github.com/dodi-smart/.github/issues/329)) ([d319b51](https://github.com/dodi-smart/.github/commit/d319b51f4e90603239b4f99ca45b1b6f7fea77e1)), references [#293](https://github.com/dodi-smart/.github/issues/293)
+
 ## [1.71.2](https://github.com/dodi-smart/.github/compare/v1.71.1...v1.71.2) (2026-12-31)
 
 ### ⬆️ Dependencies

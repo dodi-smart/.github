@@ -1,3 +1,9 @@
+## [1.71.4](https://github.com/dodi-smart/.github/compare/v1.71.3...v1.71.4) (2026-12-31)
+
+### 🐛 Bug Fixes
+
+* **app-token:** name the permissions of the push tokens ([#331](https://github.com/dodi-smart/.github/issues/331)) ([d012160](https://github.com/dodi-smart/.github/commit/d0121604c959a1b9af8508033997f58ad364abf1)), references [#293](https://github.com/dodi-smart/.github/issues/293)
+
 ## [1.71.3](https://github.com/dodi-smart/.github/compare/v1.71.2...v1.71.3) (2026-12-31)
 
 ### 🐛 Bug Fixes

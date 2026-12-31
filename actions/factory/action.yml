@@ -9,7 +9,7 @@ description: Compute the autonomy tier or branch name, push a guarded round, dec
 
 inputs:
   command:
-    description: 'tier | branch | fields | state | push | holdout | decide | sweep | merge | handoff | next | link'
+    description: 'tier | branch | fields | state | push | holdout | decide | sweep | merge | handoff | next | blocker-repos | link'
     required: true
   args:
     description: 'Positional arguments for tier (mode risk effort) and branch (type number title), newline-separated; the reason for handoff'
@@ -90,7 +90,10 @@ inputs:
       org App minted with all-repositories and issues:read. Empty uses token
     default: ''
   blocker-repos:
-    description: 'Repo names, separated by spaces, a blocker may be in; empty allows the whole org (link)'
+    description: 'Repo names, separated by spaces, a blocker may be in; empty allows the whole org (blocker-repos, link)'
+    default: ''
+  plan:
+    description: "The file triage wrote, for its ```blocked-by block (blocker-repos). Pass the org App's token for every repo as token, with metadata:read alone"
     default: ''
   authors:
     description: 'Space-separated logins whose ```blocked-by blocks link reads (link)'
@@ -132,6 +135,7 @@ outputs:
   review-wait-h: { description: 'Median hours the waiting agent PRs have waited for review; empty when none waits (next)', value: '${{ steps.run.outputs.review-wait-h }}' }
   dirty:     { description: 'Space-separated numbers of the open agent PRs that conflict with their base (sweep)', value: '${{ steps.run.outputs.dirty }}' }
   deps:      { description: 'JSON array of the deps:fixed dependency PRs that are dirty or behind their base, each {number, head-ref, head-sha, base-ref} (sweep)', value: '${{ steps.run.outputs.deps }}' }
+  repos:     { description: 'The repos the plan''s blockers are in, names separated by spaces; empty when none is usable (blocker-repos)', value: '${{ steps.run.outputs.repos }}' }
   base-sha:  { description: 'The head before the merge (merge)', value: '${{ steps.run.outputs.base-sha }}' }
 
 runs:
@@ -170,6 +174,7 @@ runs:
         ISSUES_TOKEN:   ${{ inputs.issues-token }}
         AUTHORS:        ${{ inputs.authors }}
         BLOCKER_REPOS:  ${{ inputs.blocker-repos }}
+        PLAN_FILE:      ${{ inputs.plan }}
         ACTION_PATH:    ${{ github.action_path }}
       run: |
         set -euo pipefail

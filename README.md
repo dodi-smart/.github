@@ -2080,10 +2080,12 @@ one that does not exist is listed in a comment for a person to file, since no
 agent step creates an issue. Each new link leaves the blocker one comment
 pointing at the plan, so the shared work is planned once, where its code lands. The
 issue read runs on an org-wide `issues:read` App token, so a blocker in a repo
-this one's token cannot see still counts. A caller can pass `blocker-repos`
-(repo names) to `issue-triage.yml`: the step then refuses a blocker in any other
-repo and mints its write token for those alone, and it mints none at all when
-the newest plan names no other repo. Link issues by hand the same way;
+this one's token cannot see still counts. Triage's write token covers only the
+repos the plan names, five at most, and none is minted when it names no usable
+one. A name that is no repo of the org, or that the App is not installed on, is
+reported as a warning on the run and stops no other link. A caller can pass
+`blocker-repos` (repo names) to `issue-triage.yml` to refuse a blocker in any
+other repo. Link issues by hand the same way;
 the dispatcher reads the link, not the block.
 
 The org App applies the label, because a `GITHUB_TOKEN` label starts no

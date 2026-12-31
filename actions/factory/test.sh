@@ -1099,10 +1099,18 @@ body=$'### Plan\n\n```blocked-by\n[{"repo":"old","number":1}]\n```\nlater\n```bl
 expect "the newest block wins, and names normalise to owner/repo" \
   test "$(blk <<<"$body")" = '[{"repo":"o/api","number":12},{"repo":"o/web","title":"feat: refunds","plan":"POST /refunds"}]'
 expect "no block is no blockers"                                       test "$(blk <<<'just a plan')" = '[]'
-for bad in '[{"repo":"x/api","number":1}]' '[{"repo":"api"}]' '[{"repo":"api","number":0}]' '[{"number":3}]' \
-           '{"repo":"api","number":1}' '[{"repo":"a b","number":1}]' 'not json'; do
+for bad in '[{"repo":"api"}]' '[{"repo":"api","number":0}]' '[{"number":3}]' '{"repo":"api","number":1}' 'not json'; do
   expect "a bad block fails as a whole: $bad" bash -c '! printf "\`\`\`blocked-by\n%s\n\`\`\`\n" "$1" | REPO=o/r bash "$2" blockers >/dev/null 2>&1' _ "$bad" "$F"
 done
+
+# The names come from an agent, and the next step mints a write token for them.
+long=$(printf 'a%.0s' {1..101})
+for bad in 'x/api' 'o/x/api' 'a b' 'api\n' 'api\nweb' 'api,web' '.' '..' '' '*' '$(id)' 'api::' "$long"; do
+  body=$(printf '```blocked-by\n[{"repo":"%s","number":1},{"repo":"api","number":2}]\n```' "${bad//\\/\\\\}")
+  expect "an unusable repo name is set apart, and the good one stays: ${bad:0:12}" \
+    test "$(blk <<<"$body" | jq -c '[.[] | has("refused")], .[1]' | paste -sd' ' -)" = '[true,false] {"repo":"o/api","number":2}'
+done
+expect "a refused name is one short line"                              test "$(blk <<<"$body" | jq -r '.[0].refused' | wc -c | tr -d ' ')" = 81
 
 # 10. link: the blockers become issue dependencies; a missing one is filed once.
 L="$WORK/link"; rm -rf "$L"; mkdir -p "$L/bin" "$L/api"
@@ -1127,10 +1135,10 @@ if [ -n "$jqx" ]; then jq -r "$jqx" "$f"; else cat "$f"; fi
 STUB
 chmod +x "$L/bin/gh"
 la() { printf '%s' "$3" > "$L/api/${1}_$(printf '%s' "$2" | tr '/' '_')"; }
-linkf() {
+linkf() { # linkf [VAR=value ...]
   : > "$WORK/out"; : > "$L/calls"
   env -i PATH="$L/bin:$PATH" HOME="$WORK" LDIR="$L" REPO=o/mob ISSUE=4 AUTHORS='claude[bot] app[bot]' \
-    GITHUB_OUTPUT="$WORK/out" bash "$F" link > "$WORK/log" 2>&1
+    GITHUB_OUTPUT="$WORK/out" "$@" bash "$F" link > "$WORK/log" 2>&1
 }
 blockbody=$'### Plan\n```blocked-by\n[{"repo":"api","number":7},{"repo":"api","title":"feat: refunds","plan":"POST /refunds"},{"repo":"api","number":8}]\n```'
 la GET /repos/o/mob/issues/4/comments "$(jq -nc --arg b "$blockbody" '[{user:{login:"someone"},body:"```blocked-by\n[{\"repo\":\"api\",\"number\":99}]\n```",html_url:"u0"},
@@ -1181,18 +1189,66 @@ la POST /repos/o/mob/issues/4/dependencies/blocked_by '{}'
 linkf
 expect "an issue search has not indexed yet is found in the newest list" test "$(val linked)|$(val missing)" = 'o/api#7 o/api#31 o/api#8|0'
 rm "$L/api/GET__repos_o_api_issues"
-: > "$WORK/out"; : > "$L/calls"
-env -i PATH="$L/bin:$PATH" HOME="$WORK" LDIR="$L" REPO=o/mob ISSUE=4 AUTHORS='app[bot]' BLOCKER_REPOS='web' \
-  GITHUB_OUTPUT="$WORK/out" bash "$F" link > "$WORK/log" 2>&1
+linkf BLOCKER_REPOS=web
 expect "a repo outside blocker-repos is refused, never linked"         test "$(val linked)|$(val failed)" = '|o/api:not-allowed o/api:not-allowed o/api:not-allowed'
 mv "$L/api/GET_search_issues" "$L/search"
 la POST /repos/o/mob/issues/4/dependencies/blocked_by '{}'
 linkf
 expect "a failed title search is a failure, not a missing issue"       test "$(val missing)|$(val failed)" = '0|o/api:feat: refunds'
 mv "$L/search" "$L/api/GET_search_issues"
-la GET /repos/o/mob/issues/4/comments '[{"user":{"login":"app[bot]"},"body":"```blocked-by\n[{\"repo\":\"x/api\",\"number\":1}]\n```","html_url":"u"}]'
+say() { la GET /repos/o/mob/issues/4/comments "$(jq -nc --arg b "$1" '[{user:{login:"app[bot]"},html_url:"u",body:("```blocked-by\n" + $b + "\n```")}]')"; }
+say '[{"repo":"api"}]'
 linkf
 expect "a bad block links nothing"                                     test "$(val failed)" = block
+say '[{"repo":"x/api","number":1},{"repo":"api","number":7}]'
+linkf
+expect "a refused name is reported, and the good one still links"      test "$(val linked)|$(val failed)" = 'o/api#7|"x/api":not-a-repo'
+say '[{"repo":"API","number":7}]'
+la GET /repos/o/API/issues/7 '{"id":700}'
+linkf BLOCKER_REPOS='web api'
+expect "blocker-repos matches a name in any case, as GitHub does"      test "$(val linked)" = 'o/API#7'
+say '[{"repo":"API","number":8}]'
+linkf
+expect "and so does the check for a link that is there already"        test "$(val linked)|$(val failed)" = 'o/API#8|'
+
+# 11. blocker-repos: which repos the write token is minted for. One name GitHub
+# refuses fails the whole mint, so each is looked up in the installation first.
+la GET /installation/repositories '{"repositories":[{"full_name":"o/mob"},{"full_name":"o/api"},{"full_name":"o/Web"},{"full_name":"o/r1"},
+  {"full_name":"o/r2"},{"full_name":"o/r3"},{"full_name":"o/r4"},{"full_name":"x/elsewhere"}]}'
+minted() { # minted JSON [VAR=value ...]: the repos output, with the log in $WORK/log
+  printf '### Plan\n```blocked-by\n%s\n```\n' "$1" > "$WORK/plan.md"; shift
+  : > "$WORK/out"; : > "$L/calls"
+  env -i PATH="$L/bin:$PATH" HOME="$WORK" LDIR="$L" REPO=o/mob ISSUE=4 PLAN_FILE="$WORK/plan.md" GITHUB_OUTPUT="$WORK/out" "$@" \
+    bash "$F" blocker-repos > "$WORK/log" 2>&1
+  rc=$?
+}
+named() { jq -nc '[$ARGS.positional[] | {repo: ., number: 1}]' --args "$@"; }
+minted "$(named api web api o/api)"
+expect "the repos the plan names, once each, as GitHub spells them"    test "$rc|$(val repos)" = '0|api Web'
+expect "with nothing to report"                                        bash -c '! grep -q ::warning "$1"' _ "$WORK/log"
+minted "$(named api gone x/elsewhere elsewhere 'a b')"
+expect "a missing, foreign or malformed name stops no good one"        test "$rc|$(val repos)" = '0|api'
+for n in 'gone' 'elsewhere' '"x/elsewhere"' '"a b"'; do
+  expect "and is reported: $n"                                         grep -qF "::warning title=blocker-repos::$n " "$WORK/log"
+done
+minted "$(named $'x\n::error::forged' api)"
+expect "a name cannot write a log command of its own"                  test "$(val repos)|$(grep -c '^::error' "$WORK/log")" = 'api|0'
+minted "$(named api web r1 r2 r3 r4)"
+expect "at most five repos"                                            test "$(val repos)" = 'api Web r1 r2 r3'
+expect "and the rest are reported"                                     grep -qF '::warning title=blocker-repos::r4 ' "$WORK/log"
+minted "$(named api web)" BLOCKER_REPOS='WEB other'
+expect "blocker-repos stays the allow-list"                            test "$(val repos)" = Web
+expect "and what it refuses is reported"                               grep -qF '::warning title=blocker-repos::api ' "$WORK/log"
+minted "$(named gone)"
+expect "no usable name is an empty list, not a failure"                test "$rc|$(val repos)" = '0|'
+minted 'not json'
+expect "nor is a block that does not parse"                            test "$rc|$(val repos)" = '0|'
+expect "which is reported"                                             grep -q '::warning title=blocker-repos::' "$WORK/log"
+expect "and asks GitHub nothing"                                       test ! -s "$L/calls"
+rm "$L/api/GET__installation_repositories"
+minted "$(named api)"
+expect "an installation that cannot be read mints for nothing"         test "$rc|$(val repos)" = '0|'
+expect "and says so"                                                   grep -q '::warning title=blocker-repos::' "$WORK/log"
 
 printf '\n%s passed, %s failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

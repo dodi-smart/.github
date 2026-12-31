@@ -924,6 +924,86 @@ jobs:
           fi
           echo 'no workflow matches its own bot by login substring'
 
+      # A token for every repo of the org is for a read that has to see across
+      # them. A write names its repos, and a name an agent wrote is looked up first.
+      - name: No App token writes to every repo of the org
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, os, subprocess, sys
+          from lib import D, load, uses
+
+          def problem(step):
+              """Why this mint could write to every repo, or None."""
+              w = {k: str(v) for k, v in (step.get('with') or {}).items()}
+              if 'actions/app-token@' in uses(step):
+                  wide = w.get('all-repositories', 'false') != 'false'
+                  levels = [p.partition(':')[2] for p in w.get('permissions', '').split()]
+              elif 'actions/create-github-app-token@' in uses(step):
+                  wide = 'enterprise' in w or ('owner' in w and not w.get('repositories'))
+                  levels = [v for k, v in w.items() if k.startswith('permission-')]
+              else:
+                  return None
+              if wide and (not levels or any(v != 'read' for v in levels)):
+                  return 'mints for every repo with ' + (', '.join(levels) or 'every permission')
+
+          APP, RAW = 'dodi-smart/.github/actions/app-token@v1', 'actions/create-github-app-token@v3'
+          for step, want in (
+              ({'uses': APP, 'with': {'permissions': 'issues:write'}}, False),
+              ({'uses': APP, 'with': {'permissions': 'issues:read', 'all-repositories': 'true'}}, False),
+              ({'uses': APP, 'with': {'permissions': 'issues:write', 'all-repositories': 'true'}}, True),
+              ({'uses': APP, 'with': {'all-repositories': 'true'}}, True),
+              ({'uses': APP, 'with': {'permissions': 'issues:write', 'all-repositories': D + "x && 'true' || 'false' }}"}}, True),
+              ({'uses': RAW, 'with': {'owner': 'o'}}, True),
+              ({'uses': RAW, 'with': {'owner': 'o', 'permission-issues': 'read'}}, False),
+              ({'uses': RAW, 'with': {'owner': 'o', 'repositories': 'r'}}, False),
+          ):
+              if bool(problem(step)) != want:
+                  sys.exit('::error::the check itself is wrong about %r' % step)
+
+          bad = []
+          for path in sorted(glob.glob('.github/workflows/*.yml') + glob.glob('actions/**/action.yml', recursive=True)):
+              # app-token is what turns all-repositories into a mint.
+              if path == 'actions/app-token/action.yml' or 'app-token@' not in open(path).read():
+                  continue
+              doc = load(path)
+              for steps in [j.get('steps') or [] for j in (doc.get('jobs') or {}).values()] + [(doc.get('runs') or {}).get('steps') or []]:
+                  bad += ['%s %s %s' % (path, s.get('id') or uses(s), problem(s)) for s in steps if problem(s)]
+
+          # Triage's blockers: looked up with a token that reads metadata only,
+          # then a write token for the names that passed, and no other.
+          steps = {s.get('id') or s.get('name'): s for s in load('.github/workflows/issue-triage.yml')['jobs']['publish']['steps']}
+          want = {
+              'installed': {'continue-on-error': True, 'permissions': 'metadata:read', 'all-repositories': 'true'},
+              'repos':     {'continue-on-error': True, 'command': 'blocker-repos', 'blocker-repos': D + 'inputs.blocker-repos }}',
+                            'token': D + 'steps.installed.outputs.token }}'},
+              # No repos would mint for this one, and an empty list lets link reach every repo.
+              'org':       {'continue-on-error': True, 'if': "steps.repos.outputs.repos != ''",
+                            'permissions': 'issues:write', 'repositories': D + 'steps.repos.outputs.repos }}'},
+              'Link cross-repo blockers': {'if': "steps.org.outputs.token != ''", 'command': 'link', 'blocker-repos': D + 'steps.repos.outputs.repos }}'},
+          }
+          if [k for k in steps if k in want] != list(want):
+              bad.append('issue-triage publish must run %s, in this order' % ', '.join(want))
+          else:
+              for k, w in want.items():
+                  got = {**steps[k], **(steps[k].get('with') or {})}
+                  bad += ['issue-triage %s: %s must be %r, got %r' % (k, i, v, got.get(i)) for i, v in w.items() if got.get(i) != v]
+
+          # app-token refuses it too, for a caller in another repo.
+          perms = next(s for s in load('actions/app-token/action.yml')['runs']['steps'] if s.get('id') == 'perms')['run']
+          for every, given, ok in (('true', 'issues:read', True), ('true', 'metadata:read  issues:read', True), ('false', 'issues:write', True),
+                                   ('false', '', True), ('true', 'issues:write', False), ('true', 'issues:read contents:write', False),
+                                   ('true', 'content:read', False), ('true', 'issues:read content:read', False),
+                                   ('true', 'issues', False), ('true', '', False), ('true', ' ', False)):
+              rc = subprocess.run(['bash', '-c', perms], stdout=subprocess.DEVNULL, env={'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': os.devnull,
+                                  'ALL': every, 'PERMISSIONS': given, 'THIS': 'r', 'MORE': ''}).returncode
+              if (rc == 0) != ok:
+                  bad.append('app-token must %s %r with all-repositories %s' % ('take' if ok else 'refuse', given, every))
+          if bad:
+              sys.exit('::error::' + '; '.join(bad))
+          print('every write token names its repos')
+          PY
+
       # A sparse checkout outlives its job in a persistent workspace. AGENTS.md.
       - name: No workflow or action checks out sparsely
         run: |

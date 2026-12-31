@@ -61,9 +61,9 @@ on:
         type: string
         default: ""
       # The repos a cross-repo blocker may be in, as names separated by spaces.
-      # The link step refuses any other, and its write token covers only these,
-      # so an issue author cannot steer a link elsewhere in the org. Empty
-      # allows every repo in the org.
+      # A blocker in any other is refused, so an issue author cannot steer a link
+      # elsewhere in the org. Empty allows every repo in the org. Either way the
+      # write token covers only the repos the plan names.
       blocker-repos:
         type: string
         default: ""
@@ -599,17 +599,38 @@ jobs:
       # The cross-repo blockers the plan named, applied as GitHub issue
       # dependencies by a script: the dispatcher skips an issue with an open
       # blocker. One named by title that does not exist is listed for a person,
-      # not filed. Most plans name no other repo, so the org-wide write token is
-      # minted only for one that does.
-      - id: org
+      # not filed. The repos are names an agent wrote, so the write token covers
+      # only those that pass `blocker-repos`, which looks each one up with a token
+      # that can read repository names and nothing else. The triage is written by
+      # now, so none of these steps fails the job: each reports what it refused.
+      - id: installed
         if: steps.apply.outputs.blockers == 'true'
+        continue-on-error: true
         uses: dodi-smart/.github/actions/app-token@v1
         with:
           client-id:        ${{ secrets.GH_APP_CLIENT_ID }}
           private-key:      ${{ secrets.GH_APP_PRIVATE_KEY }}
-          permissions:      'issues:write'
-          all-repositories: ${{ inputs.blocker-repos == '' && 'true' || 'false' }}
-          repositories:     ${{ inputs.blocker-repos }}
+          permissions:      'metadata:read'
+          all-repositories: 'true'
+      - id: repos
+        if: steps.installed.outputs.token != ''
+        continue-on-error: true
+        uses: dodi-smart/.github/actions/factory@v1
+        with:
+          command:       blocker-repos
+          issue:         ${{ inputs.issue-number || github.event.issue.number }}
+          plan:          ${{ runner.temp }}/agent-out/triage.md
+          token:         ${{ steps.installed.outputs.token }}
+          blocker-repos: ${{ inputs.blocker-repos }}
+      - id: org
+        if: steps.repos.outputs.repos != ''
+        continue-on-error: true
+        uses: dodi-smart/.github/actions/app-token@v1
+        with:
+          client-id:    ${{ secrets.GH_APP_CLIENT_ID }}
+          private-key:  ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permissions:  'issues:write'
+          repositories: ${{ steps.repos.outputs.repos }}
       - name: Link cross-repo blockers
         if: steps.org.outputs.token != ''
         uses: dodi-smart/.github/actions/factory@v1
@@ -618,7 +639,7 @@ jobs:
           issue:         ${{ inputs.issue-number || github.event.issue.number }}
           token:         ${{ steps.org.outputs.token }}
           authors:       claude[bot] ${{ steps.org.outputs.login }}
-          blocker-repos: ${{ inputs.blocker-repos }}
+          blocker-repos: ${{ steps.repos.outputs.repos }}
 
       # `agent:triage` is a REQUEST, never a record, so it goes on every path: a
       # label left on cannot be applied again, which is the only way to ask

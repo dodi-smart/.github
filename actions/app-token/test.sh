@@ -34,8 +34,12 @@ perms false 'b a' 'contents:write'
 expect "extra repositories are added, comma separated" has 'repos=a,b,here'
 perms false ' a  here ' 'contents:write'
 expect "spare spaces and a repeated name are dropped" has 'repos=a,here'
-perms true 'a' 'contents:write'
+perms true 'a' 'metadata:read'
 expect "all-repositories leaves the list empty" has 'repos='
+for p in '' 'contents:write' 'metadata:read issues:write' 'content:read'; do
+  perms true '' "$p"
+  expect "all-repositories refuses permissions '$p'" test "$code" = 1
+done
 # Linux has a newer bash, so only this line catches the array coming back there.
 expect "no array expansion, which bash 3.2 fails on when empty" \
   test "$(grep -cF '[@]}' "$WORK/perms.sh")" = 0

@@ -26,6 +26,8 @@
 #   factory.sh pick     < FACTS                 -> next's decision from facts already read
 #   factory.sh closes   < BODY                  -> the issue number a PR body closes, or nothing
 #   factory.sh blockers < BODY                  -> the newest ```blocked-by block, checked, as JSON
+#   factory.sh blocker-repos (env, see blocker_repos())
+#                                               -> repos: the repos those blockers are in, looked up
 #   factory.sh link     (env, see link())       -> linked: the cross-repo blockers triage named, applied
 #
 # Outputs go to $GITHUB_OUTPUT as key=value lines, and are echoed for the log.
@@ -931,8 +933,10 @@ next() {
 # (`number`) or the one to file (`title` and a one-line `plan`):
 #   [{"repo": "api", "number": 12},
 #    {"repo": "api", "title": "feat: refund endpoint", "plan": "POST /refunds"}]
-# Every repo must be in REPO's org: a dependency never leaves it. Nothing is
-# returned when one entry is bad, so a half-read block links nothing.
+# Every repo must be in REPO's org: a dependency never leaves it. An entry whose
+# repo is not a name in the org comes back as {"refused": <the name, quoted and
+# cut>}, for the caller to report beside the good ones. Nothing is returned when
+# an entry is malformed in any other way, so a half-read block links nothing.
 #
 # env: REPO
 # ---------------------------------------------------------------------------
@@ -945,7 +949,9 @@ blockers() {
   [ -n "$raw" ] || { echo '[]'; return 0; }
   # shellcheck disable=SC2016  # $o, $e and the rest are jq variables, not shell
   jq -ce --arg o "$owner" '
-    def name: if test("/") then (split("/") | if .[0] == $o then .[1] else null end) else . end;
+    # Whole-string anchors: `$` also matches before a trailing line break.
+    def name: (if startswith($o + "/") then .[($o | length) + 1:] else . end)
+      | if test("\\A[A-Za-z0-9._-]{1,100}\\z") and . != "." and . != ".." then . else null end;
     def trim: gsub("^\\s+|\\s+$"; "");
     if type != "array" then error("the block is not a JSON array")
     elif length > 20 then error("more than 20 blockers")
@@ -954,13 +960,50 @@ blockers() {
       | if ($e | type) != "object" or ($e.repo | type) != "string" then error("\($at): no repo") else . end
       | ($e.repo | name) as $n
       | (if ($e.title | type) == "string" then $e.title | trim else "" end) as $t
-      | if $n == null then error("\($at): \($e.repo) is outside \($o)")
-        elif ($n | test("^[A-Za-z0-9._-]+$") | not) then error("\($at): \"\($e.repo)\" is not a repository name")
+      | if $n == null then {refused: ($e.repo[:78] | tojson)}
         elif ($e.number | type) == "number" and $e.number >= 1 and ($e.number | floor) == $e.number
           then {repo: "\($o)/\($n)", number: $e.number}
         elif $e.number != null then error("\($at): number is not an issue number")
         elif $t != "" then {repo: "\($o)/\($n)", title: $t, plan: (($e.plan // "") | tostring)}
         else error("\($at): neither a number nor a title") end)' <<<"$raw"
+}
+
+# ---------------------------------------------------------------------------
+# blocker_repos: the repos the write token for `link` is minted for. The names
+# come from an agent that read text anyone may have written, so the token covers
+# only what passes here: a name in REPO's org, on BLOCKER_REPOS when that is set,
+# that the App is installed on, and MAX_BLOCKER_REPOS of them at most. GitHub
+# refuses the whole mint over one repo the App cannot reach, so every name is
+# looked up first. A name that does not pass is reported and stops no other, and
+# nothing here fails the job.
+#
+# env: REPO, ISSUE, PLAN_FILE (what triage wrote), BLOCKER_REPOS (empty allows the
+#      org), GH_TOKEN (the org App on every repo, metadata:read)
+# outputs: repos (names separated by spaces; empty when none is usable)
+# ---------------------------------------------------------------------------
+MAX_BLOCKER_REPOS=5
+# allowed NAME: whether BLOCKER_REPOS lets a blocker be in NAME, in any case.
+allowed() { [ -z "${BLOCKER_REPOS:-}" ] || grep -qixF -- "$1" < <(tr -s '[:space:]' '\n' <<<"$BLOCKER_REPOS"); }
+blocker_repos() {
+  local owner="${REPO%%/*}" entries refused names name installed found repos='' count=0
+  report() { echo "::warning title=blocker-repos::$1"; }
+  entries=$(blockers < "$PLAN_FILE") \
+    || { report "the blocked-by block for #$ISSUE is not valid; nothing is linked"; out repos ''; return 0; }
+  while IFS= read -r refused; do
+    [ -z "$refused" ] || report "$refused is not a repository name in $owner; not linked to #$ISSUE"
+  done < <(jq -r '.[].refused // empty' <<<"$entries")
+  # Once each, whatever the case, in the plan's order.
+  names=$(jq -r '.[].repo // empty | sub(".*/"; "")' <<<"$entries" | awk '!seen[tolower($0)]++')
+  [ -n "$names" ] || { out repos ''; return 0; }
+  installed=$(gh api --paginate '/installation/repositories?per_page=100' --jq '.repositories[].full_name') \
+    || { report "the App's repositories could not be read; nothing is linked to #$ISSUE"; out repos ''; return 0; }
+  while IFS= read -r name; do
+    if ! allowed "$name"; then report "$name is not in blocker-repos; not linked to #$ISSUE"
+    elif ! found=$(grep -ixF -m 1 -- "$owner/$name" <<<"$installed"); then report "$name does not exist in $owner, or the App is not installed on it; not linked to #$ISSUE"
+    elif [ "$count" -ge "$MAX_BLOCKER_REPOS" ]; then report "$name is over the limit of $MAX_BLOCKER_REPOS repositories; not linked to #$ISSUE"
+    else repos="${repos:+$repos }${found#*/}"; count=$((count + 1)); fi
+  done <<<"$names"
+  out repos "$repos"
 }
 
 # ---------------------------------------------------------------------------
@@ -974,13 +1017,14 @@ blockers() {
 # once, where it lands, and linked rather than restated.
 #
 # env: REPO, ISSUE, AUTHORS (space-separated logins whose comments count),
-#      BLOCKER_REPOS (repo names a blocker may be in; empty allows the org),
+#      BLOCKER_REPOS (repo names a blocker may be in, blocker_repos' output in
+#      triage; empty allows the org),
 #      GH_TOKEN (the action's token: the org App, issues:write on every repo a
 #      blocker may be in)
 # outputs: linked (owner/repo#n ...), missing (how many have no issue yet), failed
 # ---------------------------------------------------------------------------
 link() {
-  local authors="${AUTHORS:-claude[bot]}" comments newest url entries brepo num title plan bid have missing='' linked='' failed=''
+  local authors="${AUTHORS:-claude[bot]}" comments newest url entries brepo num title plan refused bid have missing='' linked='' failed=''
   comments=$(gh api --paginate "/repos/$REPO/issues/$ISSUE/comments?per_page=100" 2>/dev/null | jq -sc 'add // []') \
     || { echo "::warning title=link::could not read the comments on #$ISSUE"; out linked ''; return 0; }
   # The newest agent plan decides, block or not: a re-plan that drops the
@@ -997,9 +1041,10 @@ link() {
   have=$(gh api "/repos/$REPO/issues/$ISSUE/dependencies/blocked_by?per_page=100" \
            --jq '.[] | "\(.repository_url | sub(".*/repos/"; ""))#\(.number)"' 2>/dev/null || true)
   while IFS= read -r line; do
-    eval "$line"   # brepo= num= title= plan=, quoted by jq's @sh
+    eval "$line"   # brepo= num= title= plan= refused=, quoted by jq's @sh
+    [ -z "$refused" ] || { failed="${failed:+$failed }$refused:not-a-repo"; continue; }
     # Only the repos the caller allows, so an issue cannot steer a link elsewhere.
-    if [ -n "${BLOCKER_REPOS:-}" ] && ! [[ " $BLOCKER_REPOS " == *" ${brepo#*/} "* ]]; then
+    if ! allowed "${brepo#*/}"; then
       failed="${failed:+$failed }$brepo:not-allowed"; continue
     fi
     if [ -z "$num" ]; then
@@ -1017,7 +1062,7 @@ link() {
       # its number, or links it by hand; the comment below lists what is missing.
       [ -n "$num" ] || { missing="${missing:+$missing$'\n'}- \`$brepo\`: $title. $plan"; continue; }
     fi
-    if grep -qxF "$brepo#$num" <<<"$have"; then linked="${linked:+$linked }$brepo#$num"; continue; fi
+    if grep -qixF "$brepo#$num" <<<"$have"; then linked="${linked:+$linked }$brepo#$num"; continue; fi
     bid=$(gh api "/repos/$brepo/issues/$num" --jq .id 2>/dev/null) || { failed="${failed:+$failed }$brepo#$num"; continue; }
     if gh api -X POST "/repos/$REPO/issues/$ISSUE/dependencies/blocked_by" -F issue_id="$bid" >/dev/null 2>&1; then
       linked="${linked:+$linked }$brepo#$num"
@@ -1028,7 +1073,7 @@ link() {
     fi
   # One line each: a line break inside a value would cut the assignment in two.
   done < <(jq -r 'def one: tostring | gsub("\\s+"; " ");
-    .[] | @sh "brepo=\(.repo) num=\(.number // "") title=\(.title // "" | one) plan=\(.plan // "" | one)"' <<<"$entries")
+    .[] | @sh "brepo=\(.repo // "") refused=\(.refused // "") num=\(.number // "") title=\(.title // "" | one) plan=\(.plan // "" | one)"' <<<"$entries")
   [ -z "$failed" ] || echo "::warning title=link::could not link $failed to #$ISSUE"
   # Once per plan: a marker naming the plan's comment keeps a re-run quiet.
   local mark="<!-- missing-blockers $url -->"
@@ -1061,6 +1106,7 @@ case "$cmd" in
     out merge-refuse-paths "($hp)|($(cat "$HERE/../setup-stack/lockfiles.re"))" ;;
   decide) decide ;;
   blockers) blockers ;;
+  blocker-repos) blocker_repos ;;
   link)   link ;;
   sweep)  sweep ;;
   generated) generated ;;
@@ -1075,5 +1121,5 @@ case "$cmd" in
   state)  set_state ;;
   pick)   pick ;;
   tally)  tally "${1:-true}" ;;   # test.sh builds pick's spend facts with it
-  *) echo "usage: factory.sh tier|branch|fields|state|push|holdout|decide|sweep|generated|merge|handoff|next|pick|tally|closes|blockers|link" >&2; exit 2 ;;
+  *) echo "usage: factory.sh tier|branch|fields|state|push|holdout|decide|sweep|generated|merge|handoff|next|pick|tally|closes|blockers|blocker-repos|link" >&2; exit 2 ;;
 esac

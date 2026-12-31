@@ -21,6 +21,7 @@ inputs:
     description: >-
       Space-separated `name:level` pairs, e.g. "contents:write pull-requests:write".
       Known names: contents, pull-requests, statuses, issues, checks, actions,
+      metadata (which every token reads; name it alone to get nothing else),
       and members (the org's, to read a team's membership). An App that has
       not been granted members still gets its token: the mint is retried
       without it, with a warning, and `members` comes back "false".
@@ -32,7 +33,7 @@ inputs:
     description: >-
       "true" mints for every repository the App is installed on in this org, not
       only this one. For a read that has to see across repos, such as an issue's
-      blockers in another repo; keep `permissions` read-only when you set it.
+      blockers in another repo. The step fails unless every permission is `read`.
     default: 'false'
 
   repositories:
@@ -68,14 +69,19 @@ runs:
         MORE:        ${{ inputs.repositories }}
       run: |
         set -euo pipefail
+        names='contents pull-requests statuses issues checks actions metadata members'
         # create-github-app-token takes a comma-separated list; empty means all.
         repos=''
         if [ "$ALL" != true ]; then
           # No array here: under `set -u`, bash 3.2 (macOS) fails on an empty one.
           repos=$(tr ' ' '\n' <<<"$THIS $MORE" | sed '/^$/d' | sort -u | paste -sd, -)
+        # Only the names passed on below: a token left with no name holds every permission.
+        elif ! [[ " $PERMISSIONS" =~ ^([[:space:]]+(${names// /|}):read)+[[:space:]]*$ ]]; then
+          echo "::error title=app-token::all-repositories is for reads only: name each permission as <name>:read, or name the repositories to write to"
+          exit 1
         fi
         echo "repos=$repos" >> "$GITHUB_OUTPUT"
-        for p in contents pull-requests statuses issues checks actions members; do
+        for p in $names; do
           level=$(tr ' ' '\n' <<<"$PERMISSIONS" | sed -n "s/^$p://p" | head -n 1)
           echo "$p=$level" >> "$GITHUB_OUTPUT"
         done
@@ -99,6 +105,7 @@ runs:
         permission-issues:        ${{ steps.perms.outputs.issues }}
         permission-checks:        ${{ steps.perms.outputs.checks }}
         permission-actions:       ${{ steps.perms.outputs.actions }}
+        permission-metadata:      ${{ steps.perms.outputs.metadata }}
         permission-members:       ${{ steps.perms.outputs.members }}
 
     - id: retry
@@ -116,6 +123,7 @@ runs:
         permission-issues:        ${{ steps.perms.outputs.issues }}
         permission-checks:        ${{ steps.perms.outputs.checks }}
         permission-actions:       ${{ steps.perms.outputs.actions }}
+        permission-metadata:      ${{ steps.perms.outputs.metadata }}
 
     # One answer from the two mints, so the outputs read one step.
     - id: out

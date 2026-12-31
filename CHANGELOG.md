@@ -1,3 +1,9 @@
+## [1.71.1](https://github.com/dodi-smart/.github/compare/v1.71.0...v1.71.1) (2026-12-31)
+
+### 🐛 Bug Fixes
+
+* **release-tooling:** run the runner's npm instead of installing a second copy ([#328](https://github.com/dodi-smart/.github/issues/328)) ([98f46ef](https://github.com/dodi-smart/.github/commit/98f46ef07879f1a239d1d602d450a9837f164d81))
+
 ## [1.71.0](https://github.com/dodi-smart/.github/compare/v1.70.4...v1.71.0) (2026-12-30)
 
 ### ✨ Features

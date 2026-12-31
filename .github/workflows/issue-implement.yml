@@ -446,13 +446,17 @@ jobs:
           checkout: 'true'
 
       # Minted after the agent's work is in and checked for shape.
-      # Not narrowed with permission-*: the push must satisfy the org rulesets the App bypasses.
+      # contents for the push, pull-requests to open the PR, issues for the label,
+      # the Triage state and the comment. workflows because the new branch starts at
+      # an older base: GitHub may ask for it when a workflow file changed there since.
+      # A round that changes a workflow file itself is refused by the guard.
       - id: app-token
         if: ${{ !cancelled() }}
         uses: dodi-smart/.github/actions/app-token@v1
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
+          permissions: 'contents:write issues:write pull-requests:write workflows:write'
 
       - id: subject
         if: ${{ !cancelled() }}

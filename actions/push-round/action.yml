@@ -66,13 +66,16 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
       run: '"$ACTION_PATH/round.sh" check'
 
-    # Not narrowed: the push must satisfy the org rulesets the App bypasses.
+    # The push and nothing else. A merge of the base brings the base's workflow
+    # files along, which takes `workflows`. No other round may change one
+    # (guard.sh), so without it GitHub refuses what the guard would miss.
     - id: token
       if: steps.check.outputs.ready == 'true'
       uses: dodi-smart/.github/actions/app-token@v1
       with:
         client-id:   ${{ inputs.client-id }}
         private-key: ${{ inputs.private-key }}
+        permissions: ${{ inputs.merge == 'true' && 'contents:write workflows:write' || 'contents:write' }}
 
     - id: push
       if: steps.check.outputs.ready == 'true'

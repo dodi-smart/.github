@@ -785,9 +785,8 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import glob, os, re, sys
-          from lib import D, load, uses
+          from lib import D, MINTS, load, uses
           AGENT_SECRETS = {'CLAUDE_CODE_OAUTH_TOKEN', 'AGENT_ENV_SECRET'}
-          MINTS = ('actions/app-token@', 'actions/create-github-app-token@')
           EXPR = re.compile(re.escape(D.strip()) + r'(.*?)\}\}', re.S)
 
           def problems(wf, job):
@@ -830,6 +829,119 @@ jobs:
           if bad:
               sys.exit('::error::' + ' | '.join(bad) + '. Move the App step to a job that needs the agent job and runs no agent.')
           print('%d agent job(s) hold no App key, App token or id-token' % len(seen))
+          PY
+
+      # A token holds every permission the App has unless the mint names some, so
+      # each mint names what its job uses. One that cannot says why, in a comment
+      # on the step that starts with "Unnarrowed:".
+      - name: Every App token names its permissions, or says why not
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, os, re, subprocess, sys, tempfile
+          import yaml
+          from lib import D, MINTS, load, uses
+
+          # A step with the comments right above it. Read as text, for the comments.
+          STEP = re.compile(r'^(?: *#.*\n)*( *)- .*\n(?:(?:\1 .*)?\n)*', re.M)
+          USES = re.compile(r'^ *(?:- )?uses: *\S*(?:%s)' % '|'.join(MINTS), re.M)
+          LEVEL = re.compile(r'\b[a-z-]+:(?:read|write)\b')
+          FORMAT = re.compile(re.escape(D) + r"format\('[a-z-]+:(?:read|write)\b")
+          REASON = re.compile(r'^\s*#\s*Unnarrowed: \w+(?:[^\w\n]+\w+){4,}', re.M)
+
+          def mints(text):
+              """Each mint's line number, its step, and whether it names a permission or says why not."""
+              for m in STEP.finditer(text):
+                  at = USES.search(m[0])
+                  if not at:
+                      continue
+                  step = yaml.safe_load(m[0])[0]
+                  w = step.get('with') or {}
+                  # A level written out, not only an expression: that can be empty at run
+                  # time. With `||`, the last value is the one left when the rest is empty.
+                  if MINTS[0] in uses(step):
+                      given = str(w.get('permissions') or '')
+                      named = LEVEL.search(given.split('||')[-1]) or FORMAT.match(given)
+                  else:
+                      named = any(k.startswith('permission-') and v in ('read', 'write', 'admin') for k, v in w.items())
+                  yield text.count('\n', 0, m.start() + at.start()) + 1, step, bool(named or REASON.search(m[0]))
+
+          ours, raw = 'dodi-smart/.github/actions/app-token@v1', 'actions/create-github-app-token@v3'
+          why = '# Unnarrowed: the job below runs a command of the caller\n'
+          one = '- uses: %s\n  with:\n    owner: o\n    %s\n'
+          for text, want in (
+              ('- uses: %s\n' % ours, [(1, False)]),
+              (one % (ours, "permissions: ''"), [(1, False)]),
+              (one % (ours, 'permissions: contents:read'), [(1, True)]),
+              (one % (raw, '# permission-contents: write'), [(1, False)]),
+              (one % (raw, 'permission-contents: write'), [(1, True)]),
+              # An expression alone can be empty at run time, which is an open token again.
+              (one % (ours, 'permissions: ' + D + 'inputs.p }}'), [(1, False)]),
+              (one % (raw, 'permission-contents: ' + D + 'inputs.p }}'), [(1, False)]),
+              (one % (ours, 'permissions: ' + D + "inputs.m && 'contents:write' || '' }}"), [(1, False)]),
+              (one % (ours, 'permissions: ' + D + "inputs.m && 'contents:write' || 'contents:read' }}"), [(1, True)]),
+              (one % (ours, 'permissions: ' + D + "format('contents:read{0}', inputs.m && ' members:read' || '') }}"), [(1, True)]),
+              ('%s- uses: %s\n' % (why, raw), [(2, True)]),
+              ('- id: a\n  %s  uses: %s\n' % (why, raw), [(3, True)]),
+              ('# Unnarrowed: on purpose\n- uses: %s\n' % raw, [(2, False)]),
+              ('%s- run: true\n\n- uses: %s\n' % (why, raw), [(4, False)]),
+          ):
+              got = [(n, ok) for n, _, ok in mints(text)]
+              if got != want:
+                  sys.exit('::error::the check itself is wrong about %r: %r' % (text, got))
+
+          bad, seen, pushers = [], 0, set()
+          for path in sorted(glob.glob('.github/workflows/*.yml') + glob.glob('actions/**/action.yml', recursive=True)):
+              for n, step, ok in mints(open(path).read()):
+                  seen += 1
+                  if path == 'actions/app-token/action.yml':
+                      continue   # it passes on what its caller names, which the checks on it below hold
+                  if not ok:
+                      bad.append('%s:%d mints an App token that names no permission' % (path, n))
+                  w = step.get('with') or {}
+                  if 'permission-workflows' in w or 'workflows:' in str(w.get('permissions')):
+                      pushers.add(path)
+          if not seen:
+              bad.append('no mint was found, so this check reads the wrong files')
+
+          # `workflows` goes with a push that brings workflow files along, and with no other.
+          want = {'.github/workflows/' + f for f in ('issue-implement.yml', 'promote.yml', 'publish-release.yml')} | {'actions/push-round/action.yml'}
+          if pushers != want:
+              bad.append('only these may name workflows, and each must: %s; got %s' % (sorted(want), sorted(pushers)))
+          token = next(s for s in load('actions/push-round/action.yml')['runs']['steps'] if s.get('id') == 'token')
+          if token['with'].get('permissions') != D + "inputs.merge == 'true' && 'contents:write workflows:write' || 'contents:write' }}":
+              bad.append('push-round may name workflows only for a merge round')
+
+          # app-token passes on every name it knows, in both mints, and refuses one it does not.
+          steps = {s.get('id'): s for s in load('actions/app-token/action.yml')['runs']['steps']}
+          def perms(given):
+              with tempfile.NamedTemporaryFile('r') as out:
+                  r = subprocess.run(['bash', '-c', steps['perms']['run']], capture_output=True, text=True, env={
+                      'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': out.name, 'PERMISSIONS': given, 'ALL': 'false', 'THIS': 'r', 'MORE': ''})
+                  return r.returncode, dict(l.split('=', 1) for l in out.read().splitlines()), r.stdout
+          rc, got, _ = perms('contents:write  workflows:write\nissues:read')
+          if rc or {k: v for k, v in got.items() if v and k != 'repos'} != {'contents': 'write', 'workflows': 'write', 'issues': 'read'}:
+              bad.append('app-token reads "contents:write workflows:write issues:read" as %r' % got)
+          # The retry leaves members out, so it must name one permission of its own.
+          if steps['retry']['with'].get('permission-metadata') != 'read':
+              bad.append('app-token must name metadata: read when it retries without members')
+          for name in sorted(set(got) - {'repos'}):
+              for m in ('mint', 'retry'):
+                  passed = steps[m]['with'].get('permission-' + name)
+                  if passed != D + 'steps.perms.outputs.%s }}' % name and (m, name) != ('retry', 'members'):
+                      bad.append('app-token knows %s and %s does not pass it' % (name, m))
+          for given in ('content:write', 'contents:write packages:write', 'contents', 'contents:', 'contents:all', 'contents: write'):
+              rc, _, log = perms(given)
+              if not rc or '::error' not in log:
+                  bad.append('app-token must refuse the permissions %r' % given)
+          rc, _, log = perms('')
+          if rc or '::warning' not in log:
+              bad.append('app-token must still take an empty permissions, with a warning')
+          if '::warning' in perms('contents:read')[2]:
+              bad.append('app-token must not warn when a permission is named')
+          if bad:
+              sys.exit('::error::' + '; '.join(bad))
+          print('%d App token mint(s) name their permissions or say why not' % seen)
           PY
 
       # A path outside agent-out is refused by Claude Code and the run still goes

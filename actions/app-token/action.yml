@@ -21,11 +21,14 @@ inputs:
     description: >-
       Space-separated `name:level` pairs, e.g. "contents:write pull-requests:write".
       Known names: contents, pull-requests, statuses, issues, checks, actions,
+      workflows (to push a commit that changes a workflow file),
       and members (the org's, to read a team's membership). An App that has
       not been granted members still gets its token: the mint is retried
       without it, with a warning, and `members` comes back "false".
-      Empty means every permission the App holds, which a push past the org
-      rulesets needs. Narrow it whenever the step only labels, comments or merges.
+      Any other name or level fails the step. Empty means every permission the
+      App holds, with a warning, so name what the job uses. The org rulesets let
+      the App through by who it is: merge-gate merges past one with contents and
+      pull-requests alone.
     default: ''
 
   all-repositories:
@@ -68,6 +71,15 @@ runs:
         MORE:        ${{ inputs.repositories }}
       run: |
         set -euo pipefail
+        names='contents pull-requests statuses issues checks actions workflows members'
+        # A pair read as nothing would leave the token without it, or, when it is
+        # the only one, with every permission the App holds.
+        if ! [[ " $PERMISSIONS" =~ ^([[:space:]]+(${names// /|}):(read|write))*[[:space:]]*$ ]]; then
+          echo "::error title=app-token::permissions is not a list of known name:level pairs: $PERMISSIONS"
+          exit 1
+        fi
+        [[ $PERMISSIONS =~ [^[:space:]] ]] \
+          || echo "::warning title=app-token::no permission is named, so this token holds every one the App has. Name what the job uses in permissions."
         # create-github-app-token takes a comma-separated list; empty means all.
         repos=''
         if [ "$ALL" != true ]; then
@@ -75,8 +87,9 @@ runs:
           repos=$(tr ' ' '\n' <<<"$THIS $MORE" | sed '/^$/d' | sort -u | paste -sd, -)
         fi
         echo "repos=$repos" >> "$GITHUB_OUTPUT"
-        for p in contents pull-requests statuses issues checks actions members; do
-          level=$(tr ' ' '\n' <<<"$PERMISSIONS" | sed -n "s/^$p://p" | head -n 1)
+        for p in $names; do
+          level=''
+          if [[ " $PERMISSIONS " =~ [[:space:]]$p:(read|write)[[:space:]] ]]; then level=${BASH_REMATCH[1]}; fi
           echo "$p=$level" >> "$GITHUB_OUTPUT"
         done
 
@@ -85,7 +98,7 @@ runs:
     - id: mint
       if: inputs.client-id != ''
       continue-on-error: ${{ steps.perms.outputs.members != '' }}
-      # Unnarrowed when `permissions` is empty, on purpose: see the input.
+      # As narrow as `permissions`: see the input.
       # arbitre ignore=github-app
       uses: actions/create-github-app-token@v3
       with:
@@ -99,6 +112,7 @@ runs:
         permission-issues:        ${{ steps.perms.outputs.issues }}
         permission-checks:        ${{ steps.perms.outputs.checks }}
         permission-actions:       ${{ steps.perms.outputs.actions }}
+        permission-workflows:     ${{ steps.perms.outputs.workflows }}
         permission-members:       ${{ steps.perms.outputs.members }}
 
     - id: retry
@@ -110,12 +124,15 @@ runs:
         private-key:  ${{ inputs.private-key }}
         owner:        ${{ github.repository_owner }}
         repositories: ${{ steps.perms.outputs.repos }}
+        # Every token has it. Named so that a retry for `members` alone still names something.
+        permission-metadata:      read
         permission-contents:      ${{ steps.perms.outputs.contents }}
         permission-pull-requests: ${{ steps.perms.outputs.pull-requests }}
         permission-statuses:      ${{ steps.perms.outputs.statuses }}
         permission-issues:        ${{ steps.perms.outputs.issues }}
         permission-checks:        ${{ steps.perms.outputs.checks }}
         permission-actions:       ${{ steps.perms.outputs.actions }}
+        permission-workflows:     ${{ steps.perms.outputs.workflows }}
 
     # One answer from the two mints, so the outputs read one step.
     - id: out

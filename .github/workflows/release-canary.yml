@@ -34,11 +34,38 @@ jobs:
       # A stuck job ends the canary red instead of holding the run for 30 minutes.
       timeout-minutes: 10
 
-  # Only a successful call posts `success`. A canary that never gets here leaves
-  # no status, which promote.yml also holds on. `contents: read` is the checkout.
+  # The call above proves that a sound knowledge layer passes. This proves that a
+  # broken one fails: its CLI reports one id on two records.
+  duplicate-id:
+    name: a duplicate decision id fails
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - id: zavet
+        continue-on-error: true
+        uses: dodi-smart/.github/actions/zavet-check@v1
+        with:
+          zavet-dir: .github/canary/zavet-failing
+      # The row as well as the outcome: the action also fails when it cannot
+      # install yq, and that proves nothing about the record check.
+      - name: The action failed on the duplicate id
+        env:
+          OUTCOME: ${{ steps.zavet.outcome }}
+        run: |
+          echo "zavet-check on a duplicate id: $OUTCOME"
+          [ "$OUTCOME" = failure ]
+          grep '^violation-duplicate-id' "$RUNNER_TEMP/zavet-tree.txt"
+
+  # Only a successful call and a successful proof post `success`. A canary that
+  # never gets here leaves no status, which promote.yml also holds on.
+  # `contents: read` is the checkout.
   result:
     name: Post the release-canary status
-    needs: [pr-checks]
+    needs: [pr-checks, duplicate-id]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -53,6 +80,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
-          RESULT: ${{ needs.pr-checks.result }}
+          RESULT: ${{ join(needs.*.result, ' ') }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: ./scripts/release-canary-status.sh

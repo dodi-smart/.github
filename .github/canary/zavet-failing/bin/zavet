@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# A stand-in CLI whose record check always finds one id on two records, in the
+# words of the real one. It proves that the action fails on that and names the
+# record, not that the CLI finds it: the CLI has its own tests. Self test and the
+# release canary run it.
+set -euo pipefail
+[ "$*" = "check HEAD..HEAD" ] || { echo "canary zavet: only 'check HEAD..HEAD' is stubbed, got: $*" >&2; exit 2; }
+printf 'violation-duplicate-id\tCANARY-0001\tCANARY-0001-a.md CANARY-0001-b.md\n'
+echo "zavet check: 1 decision id(s) claimed by more than one record." >&2
+exit 1

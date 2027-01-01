@@ -36,16 +36,17 @@ post() {
   summary="$(cat "$GITHUB_STEP_SUMMARY")"
 }
 
-# Only a successful call is a success. Anything else must not read as one,
+# Only a canary whose jobs all succeeded is a success. Anything else must not read as one,
 # promote.yml holds on it.
-for pair in success:success failure:failure cancelled:failure skipped:failure; do
+for pair in success:success failure:failure cancelled:failure skipped:failure \
+            'success success:success' 'success failure:failure' 'failure success:failure' 'success skipped:failure'; do
   result="${pair%%:*}" state="${pair##*:}"
   post "$result"
   eq "$result: the script succeeds" "$rc" 0
   has "$result: it posts to the statuses of the commit" "$log" "repos/o/r/statuses/abc123"
   has "$result: state is $state" "$log" "state=$state"
   has "$result: the context is release-canary" "$log" "context=release-canary"
-  has "$result: the description carries the result" "$log" "pr-checks result against this release: $result"
+  has "$result: the description carries the result" "$log" "canary result against this release: $result"
   has "$result: the status links the run" "$log" "target_url=https://example.test/run/1"
   has "$result: the summary says what was posted" "$summary" "release-canary: $state on abc123 ($result)"
 done

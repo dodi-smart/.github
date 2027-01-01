@@ -561,7 +561,7 @@ Renovate marker, and a bump releases as `chore(deps)`.
 | `actions/supabase-signing-key` | When the Supabase config's `[auth] signing_keys_path` (`supabase/config.jsonc`, which the CLI reads first, else `config.toml`) names a file a clean checkout lacks (a git-ignored per-developer key), writes a throwaway ES256 development key there with `supabase gen signing-key`, so the config loads. Does nothing without a path, for an `env()` path or an existing file; `[remotes.*]` paths do not count. The Database lane of `supabase-checks.yml` calls it before the stack and the drift check |
 | `actions/schema-drift` | Runs `supabase db schema declarative sync --no-apply` (strict coverage by default) on the clean checkout and fails when it writes a migration, printing it to the log and the job summary. Stack mode for its own step only, so it runs on the native runtime with no Docker, and caches the native downloads under its own exact key. What the Database lane of `supabase-checks.yml` calls after `supabase/setup-cli` |
 | `actions/android-distribute` | The steps after a signed Android build: resolves the APK glob (an unsigned APK never counts), attaches every APK to the tag's GitHub Release, and hands one to Firebase App Distribution with the Release body as its notes. What `android-deploy.yml` runs |
-| `actions/zavet-check` | Verifies a repo's `.zavet/` knowledge layer: decision checks, guard trailers, an optional audit, and a comment only on failure. What `zavet-check.yml` and `pr-checks.yml`'s zavet step run. The caller checks out with full history first. `env-file` reuses a job's own setup and install; `comment: false` writes the report to a directory instead of posting it |
+| `actions/zavet-check` | Verifies a repo's `.zavet/` knowledge layer: decision checks, the record check, guard trailers, an optional audit, and a comment only on failure. What `zavet-check.yml` and `pr-checks.yml`'s zavet step run. The caller checks out with full history first. `env-file` reuses a job's own setup and install; `comment: false` writes the report to a directory instead of posting it |
 | `actions/react-doctor` | Checks out with full history and runs React Doctor. What `react-doctor.yml` and `pr-checks.yml`'s React Doctor step run. `checkout: false` uses the caller's checkout; `comment: false` posts nothing (no comment, review comment or commit status) and writes a short report instead |
 | `actions/pick-model` | The model policy as one script, `pick.sh`: an agent stage, the issue's Effort, Priority, Risk and Severity, and the run's signals in, a model id and a turn cap out. run-agent runs it on every agent run; see [Models](#models). |
 | `actions/pick-runner` | Resolves a runner weight to a selector, statically: no API call, no token, no fleet listing. What `pick-runner.yml` calls, and what a job that already exists (like `pr-checks.yml`'s `pick`) calls directly to pick more than once without another job. |
@@ -640,6 +640,14 @@ change that no checked record covers, such as a dependency bump, runs nothing
 and installs no toolchain. A manual or scheduled run, a newly pushed branch and
 a base outside the checkout verify every record. The repo's test job runs the
 test suites; keep a check to what proves its own decision.
+
+**`actions/zavet-check`: the record check.** It runs the vendored `zavet check`
+on the records as they stand, whatever the change touched. What that command
+fails on fails the job: two records with one id, a link to a record that does
+not exist. What it only warns about, such as a stale generated file, shows in the
+job summary. Which rules run depends on the CLI version the repo vendors; without a
+vendored CLI the check is skipped. The guard trailers stay with the guards step,
+so nothing is reported twice. `tree: false` turns it off.
 
 **`actions/zavet-check`: lazy install and promotion PRs.** Nothing is installed
 unless a decision or spec declares `checks:` and the CLI is vendored: a repo
@@ -1793,7 +1801,8 @@ place for 24 hours (`AUTO_PROMOTE_MIN_AGE_HOURS` changes that). It never promote
 an older version over a newer one. After each release, `Publish release` also
 dispatches `release-canary.yml` on the pinned commit, a full `pr-checks.yml` run
 against that exact release (on a pull request, `pr-checks.yml` still calls the
-previous release's actions), and the scheduled promotion waits for its
+previous release's actions) plus a run of `actions/zavet-check` that has to fail,
+and the scheduled promotion waits for its
 `release-canary` status to be `success`: a failed, unfinished or missing one holds
 it, and the job summary says which. A manual promotion goes ahead and warns with
 that status. The canary repositories' own runs are still not looked at, so turn

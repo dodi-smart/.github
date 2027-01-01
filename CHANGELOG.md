@@ -1,3 +1,9 @@
+## [1.71.5](https://github.com/dodi-smart/.github/compare/v1.71.4...v1.71.5) (2027-01-01)
+
+### 🐛 Bug Fixes
+
+* **pr-checks:** post the zavet or React Doctor comment when only one report is uploaded ([#332](https://github.com/dodi-smart/.github/issues/332)) ([c2f20d8](https://github.com/dodi-smart/.github/commit/c2f20d8db5a9131ec39a5dff91e54dba85df7a61))
+
 ## [1.71.4](https://github.com/dodi-smart/.github/compare/v1.71.3...v1.71.4) (2026-12-31)
 
 ### 🐛 Bug Fixes

@@ -1,3 +1,9 @@
+## [1.73.0](https://github.com/dodi-smart/.github/compare/v1.72.1...v1.73.0) (2027-01-01)
+
+### ✨ Features
+
+* **pr-evidence:** remove the review quiz ([b85fbf1](https://github.com/dodi-smart/.github/commit/b85fbf1529bdc710e0a0e98fa503a134d1f6f679))
+
 ## [1.72.1](https://github.com/dodi-smart/.github/compare/v1.72.0...v1.72.1) (2027-01-01)
 
 ### 🐛 Bug Fixes

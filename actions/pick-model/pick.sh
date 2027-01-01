@@ -93,11 +93,8 @@ case "$STAGE" in
   guide)
     if has elevated; then pick "$OPUS" 40 "an L3 change, its review order and risks"
     else pick "$SONNET" 40 "a review guide, prose over a read diff"; fi ;;
-  quiz)
-    if has elevated; then pick "$OPUS" 30 "an L3 change, questions that need judgement"
-    else pick "$SONNET" 30 "review questions from a read diff"; fi ;;
   *)
-    echo "::error title=Unknown agent stage::stage '${STAGE}' is not one of triage implement fix-ci fix-review review deps-verify fleet-sync guide quiz assist."
+    echo "::error title=Unknown agent stage::stage '${STAGE}' is not one of triage implement fix-ci fix-review review deps-verify fleet-sync guide assist."
     exit 1 ;;
 esac
 

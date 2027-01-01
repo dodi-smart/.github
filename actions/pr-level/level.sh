@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # A pull request's review level, L0 to L3, decided by rules and never by a model.
-# The level sets how much evidence a change owes (the checklist's items, and
-# later the quiz and the review depth), so it has to be the same answer every
-# time for the same facts, and cheap enough to run on every push.
+# The level sets how much evidence a change owes (the checklist's items and
+# the review depth), so it has to be the same answer every time for the same
+# facts, and cheap enough to run on every push.
 #
 #   level.sh run        facts from the event or the API, then decide
 #   level.sh decide     decide from facts already in the environment (test.sh)

@@ -26,10 +26,8 @@ inputs:
   checks:       { description: 'The checks command output (gate)', default: '' }
   smoke:        { description: 'The smoke command output (gate, index, record)', default: '' }
   checklist:    { description: 'The checklist command output (gate, index, record)', default: '' }
-  quiz:         { description: "The quiz's verified state, from actions/pr-quiz read (gate, index, record)", default: '' }
-  quiz-required: { description: '"true": the quiz holds the merge at L3; at L2 it stays advisory (gate, index)', default: 'false' }
   state:        { description: "The index comment's state JSON (guide-state, ask, index, splice)", default: '' }
-  from:         { description: 'The head the guide or quiz was written for (substantive)', default: '' }
+  from:         { description: 'The head the guide was written for (substantive)', default: '' }
   to:           { description: 'The head now (substantive)', default: '' }
   from-tree:    { description: 'Its tree (substantive)', default: '' }
   to-tree:      { description: 'The tree now (substantive)', default: '' }
@@ -48,7 +46,6 @@ inputs:
   gate:         { description: 'The gate command output (index)', default: '' }
   mention:      { description: 'The review team mention (index)', default: '' }
   checklist-url: { description: 'Link to the checklist comment (index)', default: '' }
-  quiz-url:     { description: 'Link to the quiz comment (index)', default: '' }
   record-url:   { description: 'Link to the merge record, kept in the state (index)', default: '' }
   run-url:      { description: 'Link to the run (index)', default: '' }
   pr-path:      { description: "pr-level's pr-path (ask, record)", default: '' }
@@ -61,8 +58,6 @@ outputs:
   pr-checklist-url:   { description: 'comments', value: '${{ steps.run.outputs.pr-checklist-url }}' }
   pr-checklist-id:    { description: 'comments', value: '${{ steps.run.outputs.pr-checklist-id }}' }
   pr-checklist-node-id: { description: 'comments', value: '${{ steps.run.outputs.pr-checklist-node-id }}' }
-  pr-quiz-path:       { description: 'comments', value: '${{ steps.run.outputs.pr-quiz-path }}' }
-  pr-quiz-url:        { description: 'comments', value: '${{ steps.run.outputs.pr-quiz-url }}' }
   pr-evidence-path:   { description: 'comments', value: '${{ steps.run.outputs.pr-evidence-path }}' }
   pr-evidence-id:     { description: 'comments', value: '${{ steps.run.outputs.pr-evidence-id }}' }
   pr-evidence-url:    { description: 'comments', value: '${{ steps.run.outputs.pr-evidence-url }}' }
@@ -105,8 +100,6 @@ runs:
         CHECKS:    ${{ inputs.checks }}
         SMOKE:     ${{ inputs.smoke }}
         CHECKLIST: ${{ inputs.checklist }}
-        QUIZ:      ${{ inputs.quiz }}
-        QUIZ_REQUIRED: ${{ inputs.quiz-required }}
         STATE:     ${{ inputs.state }}
         FROM:      ${{ inputs.from }}
         TO:        ${{ inputs.to }}
@@ -127,7 +120,6 @@ runs:
         GATE:      ${{ inputs.gate }}
         MENTION:   ${{ inputs.mention }}
         CHECKLIST_URL: ${{ inputs.checklist-url }}
-        QUIZ_URL:  ${{ inputs.quiz-url }}
         RECORD_URL: ${{ inputs.record-url }}
         RUN_URL:   ${{ inputs.run-url }}
         PR_PATH:   ${{ inputs.pr-path }}

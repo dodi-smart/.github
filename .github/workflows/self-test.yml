@@ -1496,6 +1496,39 @@ jobs:
           print('zavet and React Doctor fail their lane only when blocking, post nothing from it, and share their actions')
           PY
 
+      # The step above reads the wiring; these run it, because the runner decides what
+      # an expression sees. blocking_lane.py copies the lane's steps into an action
+      # whose two checks always fail, so the outcome is the lane's verdict.
+      - name: Write the blocking steps of a lane as an action
+        run: python3 .github/selftest/blocking_lane.py .blocking-lane
+      - id: lane-advisory
+        continue-on-error: true
+        uses: ./.blocking-lane
+      - id: lane-zavet
+        continue-on-error: true
+        uses: ./.blocking-lane
+        with: { zavet-blocking: 'true' }
+      - id: lane-react-doctor
+        continue-on-error: true
+        uses: ./.blocking-lane
+        with: { react-doctor-blocking: 'true' }
+      - name: A failed check fails its lane when it blocks, and only then
+        env:
+          ADVISORY: ${{ steps.lane-advisory.outcome }}
+          ZAVET: ${{ steps.lane-zavet.outcome }}
+          REACT_DOCTOR: ${{ steps.lane-react-doctor.outcome }}
+        run: |
+          set -euo pipefail
+          fail=0
+          want() {
+            echo "$1: lane ended $2, want $3"
+            [ "$2" = "$3" ] || { echo "::error::pr-checks: with $1, a failed check left the lane $2, want $3"; fail=1; }
+          }
+          want "both checks advisory" "$ADVISORY" success
+          want "zavet-blocking" "$ZAVET" failure
+          want "react-doctor-blocking" "$REACT_DOCTOR" failure
+          exit "$fail"
+
       # Every job that runs the caller's code is one leg of the `lanes` matrix,
       # listed by pick's plan only when it has work, so a pull request shows no
       # skipped job rows and each step is written once. A job-level `if:` is how

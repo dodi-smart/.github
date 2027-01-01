@@ -193,7 +193,7 @@ runs:
     # is a real stack value, so once this runs it always writes the env file.
     - id: setup
       if: steps.present.outputs.yes == 'true' && inputs.checks == 'true' && steps.need.outputs.install == 'true' && steps.targets.outputs.run == 'true' && inputs.env-file == ''
-      continue-on-error: ${{ steps.scope.outputs.report-only == 'true' }}
+      continue-on-error: true      # the `toolchain` step below decides
       uses: dodi-smart/.github/actions/setup-stack@v1
       with:
         stack:           ${{ inputs.stack }}
@@ -205,17 +205,27 @@ runs:
         java-version:    ${{ inputs.java-version }}
         flutter-version: ${{ inputs.flutter-version }}
 
-    # yq, setup and install are continue-on-error on a bot's report-only PR
-    # (AGENTS.md has why); what needs a tool that failed is skipped, so no
+    # A failed yq, setup or install fails the job, except on a bot's report-only
+    # PR (AGENTS.md has why); what needs a tool that failed is skipped, so no
     # decision is blamed for a download.
     - name: Install dependencies for the decision checks
       id: install
-      if: steps.present.outputs.yes == 'true' && inputs.checks == 'true' && steps.need.outputs.install == 'true' && steps.targets.outputs.run == 'true' && steps.setup.outputs.install != ''
-      continue-on-error: ${{ steps.scope.outputs.report-only == 'true' }}
+      if: steps.present.outputs.yes == 'true' && inputs.checks == 'true' && steps.need.outputs.install == 'true' && steps.targets.outputs.run == 'true' && steps.setup.outcome == 'success' && steps.setup.outputs.install != ''
+      continue-on-error: true
       uses: dodi-smart/.github/actions/run-phases@v1
       with:
         env-file: ${{ steps.setup.outputs.env-file }}
         install:  ${{ steps.setup.outputs.install }}
+
+    # Not as `continue-on-error: <report-only>` on the two steps above: the runner
+    # reads that after the action they call ran, when `steps` holds that action's
+    # steps, so a bot's pull request failed on a download.
+    - id: toolchain
+      if: steps.scope.outputs.report-only != 'true' && (steps.setup.outcome == 'failure' || steps.install.outcome == 'failure')
+      shell: bash
+      run: |
+        echo "::error title=Decision checks could not run::The toolchain or the install they need failed. The step above has the reason."
+        exit 1
 
     - id: checks
       if: steps.present.outputs.yes == 'true' && inputs.checks == 'true' && steps.yq.outcome != 'failure' && steps.setup.outcome != 'failure' && steps.install.outcome != 'failure'

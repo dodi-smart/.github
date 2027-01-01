@@ -24,7 +24,9 @@ BLOCKING = re.compile(r'inputs\.((?:%s)-blocking)' % '|'.join(CHECKS))
 
 
 def typed(value):
-    """An expression with each blocking input read as the boolean the workflow has."""
+    """A step's value with each blocking input read as the boolean the workflow has."""
+    if isinstance(value, dict):
+        return {k: typed(v) for k, v in value.items()}
     return BLOCKING.sub(r"(inputs.\1 == 'true')", value) if isinstance(value, str) else value
 
 
@@ -41,7 +43,7 @@ for step in load('.github/workflows/pr-checks.yml')['jobs']['lanes']['steps']:
         steps.append({'id': step['id'], 'name': step['name'], 'if': '!cancelled()', 'uses': './%s/fails' % out,
                       'continue-on-error': typed(step.get('continue-on-error', False))})
     elif BLOCKING.search(str(step.get('if', ''))):
-        steps.append({'shell': 'bash', **{k: typed(v) for k, v in step.items()}})
+        steps.append(typed(step))
 
 write(out, {
     'name': 'The blocking steps of a lane', 'description': 'Written by blocking_lane.py',

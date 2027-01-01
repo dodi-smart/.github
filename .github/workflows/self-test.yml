@@ -2616,6 +2616,7 @@ jobs:
               ('publish-release.yml', 'release'): 'the public repo releases itself, so hosted like self-test',
               ('promote.yml', 'promote'): 'the public repo moves its own tag, so hosted like self-test',
               ('release-canary.yml', 'result'): 'the public repo posts its own status, so hosted like self-test',
+              ('release-canary.yml', 'duplicate-id'): 'the public repo tests its own release, so hosted like self-test',
               ('private-names.yml', 'check'): 'reads the public repo\'s own pull requests, so hosted like self-test',
               ('supabase-deploy.yml', 'deploy'): 'holds a production Supabase token, which belongs on a throwaway VM',
           }
@@ -2866,7 +2867,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import os, sys
-          from lib import load, D, checkout_ok
+          from lib import load, uses, D, checkout_ok
 
           errors = []
           def err(msg): errors.append(msg)
@@ -2910,10 +2911,19 @@ jobs:
           if call.get('permissions') != need:
               err('the pr-checks call grants %s, but pr-checks.yml needs %s' % (call.get('permissions'), need))
 
-          # --- the result job runs the status script for the call's result, on the commit
+          # --- duplicate-id runs the released action on a failing layer, and it must fail
+          dup = cj['duplicate-id']
+          zav = [s for s in dup['steps'] if 'actions/zavet-check@' in uses(s)]
+          if len(zav) != 1 or (zav[0].get('with') or {}).get('zavet-dir') != '.github/canary/zavet-failing' or zav[0].get('continue-on-error') is not True:
+              err('duplicate-id must run the released zavet-check once on .github/canary/zavet-failing, on continue-on-error')
+          elif dup['steps'][-1].get('env', {}).get('OUTCOME') != D + 'steps.%s.outcome }}' % zav[0].get('id') or not all(
+                  t in str(dup['steps'][-1].get('run')) for t in ('[ "$OUTCOME" = failure ]', 'violation-duplicate-id')):
+              err('duplicate-id must end on a step that requires the outcome failure and the violation-duplicate-id row')
+
+          # --- the result job runs the status script for the result of both jobs, on the commit
           res = cj['result']
-          if 'pr-checks' not in res.get('needs', []) or 'always()' not in str(res.get('if')):
-              err('result must need pr-checks and run if always(), so a cancelled call still posts failure')
+          if res.get('needs') != ['pr-checks', 'duplicate-id'] or 'always()' not in str(res.get('if')):
+              err('result must need pr-checks and duplicate-id and run if always(), so a cancelled job still posts failure')
           if res.get('permissions') != {'contents': 'read', 'statuses': 'write'}:
               err('result must hold statuses: write and the contents: read its checkout needs, and nothing else')
           if not any(checkout_ok(s) for s in res['steps']):
@@ -2921,8 +2931,8 @@ jobs:
           post = [s for s in res['steps'] if s.get('run') == './scripts/release-canary-status.sh']
           if len(post) != 1:
               err('result must run ./scripts/release-canary-status.sh once')
-          elif post[0]['env'].get('RESULT') != D + 'needs.pr-checks.result }}' or post[0]['env'].get('SHA') != D + 'github.sha }}':
-              err('the status must come from needs.pr-checks.result and go on github.sha')
+          elif post[0]['env'].get('RESULT') != D + "join(needs.*.result, ' ') }}" or post[0]['env'].get('SHA') != D + 'github.sha }}':
+              err('the status must come from the result of every job in needs, and go on github.sha')
           if not os.access('scripts/release-canary-status.sh', os.X_OK):
               err('scripts/release-canary-status.sh is not executable')
 
@@ -3378,7 +3388,9 @@ jobs:
   # .github/selftest/__fixtures__ (README there), so a bump that stops reading one
   # fails here instead of in a release. test.sh covers the logic with fakes; this
   # covers that the real tools still produce what the logic expects. Its own job:
-  # Gradle and the Kotlin plugin download for a minute or two.
+  # Gradle and the Kotlin plugin download for a minute or two. It also runs
+  # zavet-check whole: the runner fetches every action that one names, which costs
+  # nothing here beside the longer `test`.
   tools:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -3445,3 +3457,35 @@ jobs:
             exit 1
           fi
           echo "Package.resolved: SwiftURL packages; Podfile.lock: pods read, no ecosystem, so not checkable"
+
+      # zavet-check itself, from this checkout, on a layer whose record check fails.
+      # A pull request opened by a bot is report-only, so there the report alone says
+      # it. The report exists only on a pull request, and is what pr-checks posts.
+      - name: Run zavet-check on a layer with a duplicate id
+        id: zavet-failing
+        continue-on-error: true
+        uses: ./actions/zavet-check
+        with:
+          zavet-dir: .github/canary/zavet-failing
+          guards: 'false'    # they need full history, and would fail here for that reason
+          comment: 'false'
+      - name: zavet-check fails on it, and its comment names the record
+        env:
+          OUTCOME: ${{ steps.zavet-failing.outcome }}
+          REPORT: ${{ steps.zavet-failing.outputs.report-dir }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+        run: |
+          set -euo pipefail
+          case "$(./actions/agent-gate/gate.sh kind "$AUTHOR")" in
+            dependency|automation) want=success ;;
+            *) want=failure ;;
+          esac
+          if [ "$OUTCOME" != "$want" ]; then echo "::error::zavet-check ended $OUTCOME on a failing record check, wanted $want"; exit 1; fi
+          # The release canary reads this file too: the action can fail before the record check.
+          grep '^violation-duplicate-id' "$RUNNER_TEMP/zavet-tree.txt"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            cat "$REPORT/comment.md"
+            grep -qx true "$REPORT/failed"
+            grep -qF '| Record check | **FAILED** |' "$REPORT/comment.md"
+            grep -q '^violation-duplicate-id.*CANARY-0001' "$REPORT/comment.md"
+          fi

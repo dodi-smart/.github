@@ -9,6 +9,7 @@
 # SEVERITY MIRRORS THE LOCAL HOOKS, deliberately:
 #
 #   decision checks   FAIL   (a decision that no longer holds is wrong, not stale)
+#   record check      FAIL   (no hook runs it: `zavet check HEAD..HEAD` does locally; its warnings only show)
 #   guard trailers    FAIL   (the commit-msg hook blocks locally; so does this)
 #   spec currency     WARN   (the pre-commit hook is warn-only and always exits 0)
 #
@@ -27,10 +28,11 @@
 # about a file in another repo should be verified rather than asserted. So this
 # needs a token and network.
 name: Zavet check
-description: Run a repo's zavet decision checks, guard trailers and optional audit, and comment only on failure.
+description: Run a repo's zavet decision checks, record check, guard trailers and optional audit, and comment only on failure.
 
 inputs:
   checks: { description: "Run the `checks:` of the decisions and specs this run's changes touch (all of them on dispatch and schedule)", default: 'true' }
+  tree:   { description: 'Run `zavet check` on the records as they stand (one id twice, a link to no record)', default: 'true' }
   guards: { description: 'Require trailers on guarded paths', default: 'true' }
   audit:  { description: 'Report-only health sweep', default: 'false' }
   zavet-dir:  { description: 'Directory holding the knowledge layer', default: '.zavet' }
@@ -134,6 +136,20 @@ runs:
         YQ: ${{ inputs.yq-version }}
         ACTION_PATH: ${{ github.action_path }}
       run: '"$ACTION_PATH/install-yq.sh" "$YQ" >> "$GITHUB_PATH"'
+
+    # The records against each other, on every event: a pull request's checkout is
+    # the merge result, where two branches that took the same id first meet.
+    # tree.sh has the command and why it reports no guard problem. It needs no
+    # toolchain, so it runs before anything that installs one can fail. `yq`
+    # succeeded only where there is a layer with a CLI, so without one this skips.
+    - id: tree
+      if: inputs.tree == 'true' && steps.yq.outcome == 'success'
+      continue-on-error: true
+      shell: bash
+      env:
+        DIR: ${{ inputs.zavet-dir }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: '"$ACTION_PATH/tree.sh" "$DIR/bin/zavet" "$RUNNER_TEMP/zavet-tree.txt"'
 
     # Which checks this run owes. A pull request verifies the records its diff
     # touches and a push the records its commits touch (scope.sh has the rule
@@ -388,6 +404,7 @@ runs:
       shell: bash
       env:
         CHECKS: ${{ steps.checks.outcome }}
+        TREE: ${{ steps.tree.outcome }}
         GUARDS: ${{ steps.guards.outcome }}
         REPORT_ONLY: ${{ steps.scope.outputs.report-only }}
       run: |
@@ -396,7 +413,7 @@ runs:
         dir="$RUNNER_TEMP/zavet-report"
         mkdir -p "$dir"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
-        if [ "$CHECKS" != "failure" ] && [ "$GUARDS" != "failure" ]; then
+        if [ "$CHECKS" != "failure" ] && [ "$TREE" != "failure" ] && [ "$GUARDS" != "failure" ]; then
           echo "failed=false" >> "$GITHUB_OUTPUT"
           echo false > "$dir/failed"
           exit 0
@@ -410,8 +427,18 @@ runs:
           echo "| Check | Result |"
           echo "|---|---|"
           echo "| Decision checks | $(status "$CHECKS") |"
+          echo "| Record check | $(status "$TREE") |"
           echo "| Guard trailers | $(status "$GUARDS") |"
           echo
+          # What to repair, named: the CLI's own words, without the warnings and
+          # cut short. A backtick in a file name would close the block.
+          if [ "$TREE" = failure ]; then
+            echo '```'
+            grep -v '^warn-' "$RUNNER_TEMP/zavet-tree.txt" | tr -d '`' \
+              | awk 'NR <= 20; END { if (NR > 20) print NR - 20 " more line(s) in the job summary" }'
+            echo '```'
+            echo
+          fi
           echo "Spec currency is reported in the job summary and never fails a build, the same severity the local pre-commit hook uses."
           if [ "$REPORT_ONLY" = true ]; then
             echo
@@ -430,11 +457,12 @@ runs:
         body-file: ${{ steps.report.outputs.dir }}/comment.md
         delete:    ${{ steps.report.outputs.failed == 'false' }}
 
-    - name: Fail if a decision check or guard failed
+    - name: Fail if a decision check, the record check or a guard failed
       if: always() && steps.present.outputs.yes == 'true'
       shell: bash
       env:
         CHECKS: ${{ steps.checks.outcome }}
+        TREE: ${{ steps.tree.outcome }}
         GUARDS: ${{ steps.guards.outcome }}
         REPORT_ONLY: ${{ steps.scope.outputs.report-only }}
       run: |
@@ -443,12 +471,13 @@ runs:
         # because "knowledge-layer checks failed" alone does not say WHICH.
         # (For the record, `[ x ] && y` was NOT the bug. bash's `set -e` does
         # not exit on it. The real cause was the annotation grep above.)
-        if [ "$CHECKS" = "failure" ] || [ "$GUARDS" = "failure" ]; then
+        outcomes="checks=$CHECKS records=$TREE guards=$GUARDS"
+        if [[ "$outcomes" == *=failure* ]]; then
           if [ "$REPORT_ONLY" = true ]; then
-            echo "::warning title=Knowledge-layer checks failed, report only::Dependency or automation bot PR, so the failure is recorded without failing the job (checks=$CHECKS guards=$GUARDS)."
+            echo "::warning title=Knowledge-layer checks failed, report only::Dependency or automation bot PR, so the failure is recorded without failing the job ($outcomes)."
             exit 0
           fi
-          echo "knowledge-layer checks failed (checks=$CHECKS guards=$GUARDS)"
+          echo "knowledge-layer checks failed ($outcomes)"
           exit 1
         fi
-        echo "knowledge layer is consistent (checks=$CHECKS guards=$GUARDS)"
+        echo "knowledge layer is consistent ($outcomes)"

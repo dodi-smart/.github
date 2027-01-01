@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Assert the four rules that live in scripts beside the action: which commits
+# Assert the rules that live in scripts beside the action: which commits
 # the guard step skips as release commits (release-commit.sh), what needs
 # installing (need.sh), which PRs are promotions (promotion.sh), which files a
-# run changed, the scope of its checks (scope.sh), and the yq install
-# (install-yq.sh, against a fake curl and uname). Each half
+# run changed, the scope of its checks (scope.sh), what `zavet check` says about
+# the records (tree.sh, against fake CLIs), and the yq install (install-yq.sh,
+# against a fake curl and uname). Each half
 # of a rule alone must still not trigger it, so the negatives come first.
 set -uo pipefail
 
@@ -123,6 +124,32 @@ scope_ "a schedule is unscoped" false - schedule "$first" "$second"
 scope_ "a new branch's zero base is unscoped" false - push 0000000000000000000000000000000000000000 "$second"
 scope_ "an empty base is unscoped" false - pull_request "" "$second"
 scope_ "a base the checkout cannot see is unscoped" false - pull_request 1234567890abcdef1234567890abcdef12345678 "$second"
+
+# tree.sh: $1 case, $2 want exit code, $3 a line its log must hold ("-" for no log
+# at all), $4 the body of a fake CLI. It answers `check HEAD..HEAD` only: any other
+# range would report the guard problems a second time. The file and the summary must
+# hold what the log does, without the annotations.
+T="$WORK/tree"; mkdir -p "$T"
+tree_() {
+  local log rc file
+  printf '#!/bin/sh\n[ "$*" = "check HEAD..HEAD" ] || { echo "called with: $*"; exit 9; }\n%s\n' "$4" > "$T/zavet"
+  chmod +x "$T/zavet"; : > "$T/out"; : > "$T/summary"
+  log=$(GITHUB_STEP_SUMMARY="$T/summary" "$HERE/tree.sh" "$T/zavet" "$T/out" 2>/dev/null); rc=$?
+  file=$(cat "$T/out")
+  if [ "$rc" -ne "$2" ]; then bad "$1" "exit $rc, wanted $2: $log"
+  elif [ "$3" = - ]; then if [ -z "$log$file$(cat "$T/summary")" ]; then ok "$1"; else bad "$1" "wanted silence, got: $log"; fi
+  elif ! grep -qxF -- "$3" <<< "$log"; then bad "$1" "no line '$3' in: $log"
+  elif [ "$file" != "$(grep -v '^::error' <<< "$log")" ] || [ "$file" != "$(sed '1,2d;$d' "$T/summary")" ]; then bad "$1" "the file or the summary differs from the log"
+  else ok "$1"; fi
+}
+E="::error title=Record check failed::"
+tree_ "a duplicate id fails, and the annotation is its row" 1 "${E}violation-duplicate-id X-0001" \
+  'echo "violation-duplicate-id X-0001"; echo "zavet check: claimed by more than one record" >&2; exit 1'
+tree_ "a second violation is annotated too" 1 "${E}violation-b y" 'echo "violation-a x"; echo "violation-b y"; exit 1'
+tree_ "a failure without a violation row fails on its last line" 2 "${E}awk: cannot open (exit 2)" 'echo "awk: cannot open" >&2; exit 2'
+tree_ "a failure that prints nothing says so" 1 "${E}zavet check exited 1 and printed nothing (exit 1)" 'exit 1'
+tree_ "a warning passes and shows" 0 "warn-generated AGENTS.md stale" 'echo "warn-generated AGENTS.md stale"'
+tree_ "a consistent layer passes and says nothing" 0 - 'exit 0'
 
 # install-yq.sh: RUNNER_OS/ARCH say Linux X64, a fake python `yq` shadows any
 # real one, and a fake curl serves the asset and checksums-bsd (FAKE_SUM=bad

@@ -17,6 +17,7 @@ on:
   workflow_call:
     inputs:
       checks: { type: boolean, default: true }   # run every decision's `checks:`
+      tree:   { type: boolean, default: true }   # run `zavet check` on the records
       guards: { type: boolean, default: true }   # require trailers on guarded paths
       audit:  { type: boolean, default: false }  # report-only health sweep
       zavet-dir:     { type: string, default: ".zavet" }
@@ -73,6 +74,7 @@ jobs:
       - uses: dodi-smart/.github/actions/zavet-check@v1
         with:
           checks:          ${{ inputs.checks }}
+          tree:            ${{ inputs.tree }}
           guards:          ${{ inputs.guards }}
           audit:           ${{ inputs.audit }}
           zavet-dir:       ${{ inputs.zavet-dir }}

@@ -437,14 +437,14 @@ jobs:
       # install (its own, or a docs-only `checks`) has no env file, so it sets up
       # its own. It runs
       # after a red lint, but not after a failed setup or install, which it would
-      # blame on a decision. Advisory unless `zavet-blocking`: a failure then
-      # leaves the lane green. A dependency bot's PR is report-only inside the
+      # blame on a decision. It never fails the lane itself: the `Blocking checks`
+      # step below does. A dependency bot's PR is report-only inside the
       # action. The comment is posted by `PR Checks`, from the report uploaded
       # next, because a lane holds no write token.
       - id: zavet
         name: Zavet Check
         if: ${{ !cancelled() && matrix.zavet && steps.checkout.outcome == 'success' && steps.setup.outcome != 'failure' && steps.install.outcome != 'failure' && !contains(steps.phases.outputs.failed, 'install') }}
-        continue-on-error: ${{ !inputs.zavet-blocking }}
+        continue-on-error: true
         uses: dodi-smart/.github/actions/zavet-check@v1
         with:
           zavet-dir:       ${{ inputs.zavet-dir }}
@@ -468,12 +468,11 @@ jobs:
       # lane holds no write token, so `PR Checks` posts the comment from the
       # report uploaded next, and there is no commit status. `error`, not
       # `warning`, when blocking: a gate on findings nobody agreed to fix gets
-      # bypassed. Advisory unless `react-doctor-blocking`: a failure then leaves
-      # the lane green.
+      # bypassed. As with zavet, `Blocking checks` decides whether it fails the lane.
       - id: react-doctor
         name: React Doctor
         if: ${{ !cancelled() && matrix.react_doctor && steps.checkout.outcome == 'success' }}
-        continue-on-error: ${{ !inputs.react-doctor-blocking }}
+        continue-on-error: true
         uses: dodi-smart/.github/actions/react-doctor@v1
         with:
           directory: ${{ inputs.react-doctor-directory }}
@@ -487,6 +486,19 @@ jobs:
           path: ${{ steps.react-doctor.outputs.report-dir }}
           if-no-files-found: ignore
           retention-days: 1
+      # Here and not as `continue-on-error: !inputs.x-blocking` on the two steps: the
+      # runner reads that after the action ran, when `inputs` holds the action's own
+      # inputs, so it was always true and nothing ever blocked.
+      - name: Blocking checks
+        if: ${{ !cancelled() && ((inputs.zavet-blocking && steps.zavet.outcome == 'failure') || (inputs.react-doctor-blocking && steps.react-doctor.outcome == 'failure')) }}
+        shell: bash
+        env:
+          ZAVET: ${{ inputs.zavet-blocking && steps.zavet.outcome }}
+          REACT_DOCTOR: ${{ inputs.react-doctor-blocking && steps.react-doctor.outcome }}
+        run: |
+          [ "$ZAVET" != failure ] || echo "::error title=Zavet Check::It failed, and zavet-blocking is on. Its step above has the reason."
+          [ "$REACT_DOCTOR" != failure ] || echo "::error title=React Doctor::It failed, and react-doctor-blocking is on. Its step above has the reason."
+          exit 1
       # After the last build step, before rust-cache's post-job save: the
       # checks lane may build through mbx, which leaves `target` a link.
       - name: Keep a relocated Rust target out of the cache
@@ -511,8 +523,8 @@ jobs:
   # caller's code, so it is also where the write token lives: it posts the
   # zavet, React Doctor and coverage comments from the reports the lanes
   # uploaded. The control pool of a private repo, like `pick`. Zavet and React
-  # Doctor are advisory through their steps' `continue-on-error`, so a lane
-  # fails on them only when they block.
+  # Doctor fail a lane only through its `Blocking checks` step, so only when
+  # they block.
   # ---------------------------------------------------------------------------
   pr-checks:
     name: PR Checks

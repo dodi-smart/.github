@@ -1160,9 +1160,14 @@ jobs:
           # On a bot's PR nothing outside a decision may turn the job red: the
           # yq download, the toolchain and the install are report-only too, and
           # verify runs under the action's time limit.
-          for sid in ('yq', 'setup', 'install'):
-              if 'steps.scope.outputs.report-only' not in str(by_id.get(sid, {}).get('continue-on-error', '')):
-                  bad.append('zavet-check %s step is not report-only on a bot PR' % sid)
+          if 'steps.scope.outputs.report-only' not in str(by_id.get('yq', {}).get('continue-on-error', '')):
+              bad.append('zavet-check yq step is not report-only on a bot PR')
+          cond = str(by_id.get('toolchain', {}).get('if', ''))
+          for sid in ('setup', 'install'):
+              if by_id.get(sid, {}).get('continue-on-error') is not True or 'steps.%s.outcome' % sid not in cond:
+                  bad.append('zavet-check %s step must be continue-on-error: true and judged by the toolchain step' % sid)
+          if 'steps.scope.outputs.report-only' not in cond:
+              bad.append('zavet-check toolchain step is not report-only on a bot PR')
           if 'inputs.verify-timeout' not in str((by_id.get('checks', {}).get('env') or {}).get('TIMEOUT', '')):
               bad.append('zavet-check runs zavet verify without its verify-timeout')
           triage = [s for s in wf('issue-triage.yml')['gate']['steps'] if s.get('id') == 'gate'][0]
@@ -1441,9 +1446,8 @@ jobs:
 
       # zavet and React Doctor fail the required context only when their
       # `*-blocking` input is on, and each standalone workflow and its pr-checks
-      # step run one shared action. Both are steps of a lane, so their
-      # `continue-on-error` decides: an advisory failure leaves the lane green,
-      # and the summary ignores nothing.
+      # step run one shared action. Both are steps of a lane that never fail it
+      # themselves: its `Blocking checks` step does, and the summary ignores nothing.
       - name: pr-checks counts zavet and react-doctor only when blocking
         run: |
           set -euo pipefail
@@ -1460,7 +1464,7 @@ jobs:
           if summary['needs'] != ['pick', 'lanes']:
               errors.append('the pr-checks summary must need exactly pick and lanes, got ' + repr(summary['needs']))
           if given.get('ignore'):
-              errors.append('the Summarize step must ignore nothing: an advisory step is advisory through its continue-on-error, got ' + repr(given['ignore']))
+              errors.append('the Summarize step must ignore nothing: an advisory step leaves its lane green, got ' + repr(given['ignore']))
           steps = jobs['lanes']['steps']
           found = {}
           for j, action in (('zavet', 'actions/zavet-check@'), ('react-doctor', 'actions/react-doctor@')):
@@ -1468,12 +1472,15 @@ jobs:
               if not inp or inp.get('type') != 'boolean' or inp.get('default') is not False:
                   errors.append(j + '-blocking must be a boolean input defaulting to false, or an advisory check silently starts blocking merges.')
               step = [st for st in steps if action in uses(st)]
-              if len(step) != 1 or step[0].get('continue-on-error') != D + '!inputs.' + j + '-blocking }}':
-                  errors.append('lanes must run ' + action + ' once, with continue-on-error: !inputs.' + j + '-blocking, so only a blocking failure fails its lane.')
+              if len(step) != 1 or step[0].get('continue-on-error') is not True:
+                  errors.append('lanes must run ' + action + ' once, on continue-on-error: true, so only Blocking checks fails the lane on it.')
                   continue
               found[j] = step[0]
               if str((step[0].get('with') or {}).get('comment')) != 'false':
                   errors.append('the lanes ' + j + ' step must pass comment: false: a lane holds no write token.')
+          gate = [st for st in steps if st.get('name') == 'Blocking checks']
+          if len(gate) != 1 or any(steps.index(st) > steps.index(gate[0]) for st in found.values()):
+              errors.append('lanes must have one Blocking checks step, after zavet and React Doctor: nothing else fails the lane on them.')
           rd = found.get('react-doctor') or {}
           rdw = rd.get('with') or {}
           if rd and rdw.get('blocking') != D + 'inputs.react-doctor-blocking && ' + S + 'error' + S + ' || ' + S + 'none' + S + ' }}':
@@ -1495,6 +1502,64 @@ jobs:
               sys.exit('::error::' + ' '.join(errors))
           print('zavet and React Doctor fail their lane only when blocking, post nothing from it, and share their actions')
           PY
+
+      # The runner evaluates a step's `continue-on-error` after the step ran, and a
+      # composite action leaves its own `inputs` and `steps` in that step's contexts.
+      # An expression on either reads the wrong one, silently. Every `uses:` counts,
+      # because a third-party action can become a composite in any release.
+      - name: No step that calls an action decides continue-on-error from inputs or steps
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, re, sys
+          from lib import load, uses
+          # A JavaScript action, which leaves the contexts alone.
+          SAFE = ('actions/create-github-app-token@',)
+          bad = []
+          for f in sorted(glob.glob('.github/workflows/*.yml') + glob.glob('actions/**/action.yml', recursive=True)):
+              doc = load(f)
+              jobs = list((doc.get('jobs') or {}).values()) + [doc.get('runs') or {}]
+              for step in (s for j in jobs for s in j.get('steps') or []):
+                  expr = str(step.get('continue-on-error', ''))
+                  if uses(step) and not uses(step).startswith(SAFE) and re.search(r'\b(inputs|steps)\b', expr):
+                      bad.append('%s: %s has continue-on-error: %s' % (f, step.get('id') or uses(step), expr))
+          if bad:
+              sys.exit('::error::' + '; '.join(bad) + '. Use continue-on-error: true and fail in a run step that reads the outcome.')
+          print('no step that calls an action reads inputs or steps in continue-on-error')
+          PY
+
+      # The first step above reads the wiring; these run it, because the runner decides what
+      # an expression sees. blocking_lane.py copies the lane's steps into an action
+      # whose two checks always fail, so the outcome is the lane's verdict.
+      - name: Write the blocking steps of a lane as an action
+        run: python3 .github/selftest/blocking_lane.py .blocking-lane
+      - id: lane-advisory
+        continue-on-error: true
+        uses: ./.blocking-lane
+      - id: lane-zavet
+        continue-on-error: true
+        uses: ./.blocking-lane
+        with: { zavet-blocking: 'true' }
+      - id: lane-react-doctor
+        continue-on-error: true
+        uses: ./.blocking-lane
+        with: { react-doctor-blocking: 'true' }
+      - name: A failed check fails its lane when it blocks, and only then
+        env:
+          ADVISORY: ${{ steps.lane-advisory.outcome }}
+          ZAVET: ${{ steps.lane-zavet.outcome }}
+          REACT_DOCTOR: ${{ steps.lane-react-doctor.outcome }}
+        run: |
+          set -euo pipefail
+          fail=0
+          want() {
+            echo "$1: lane ended $2, want $3"
+            [ "$2" = "$3" ] || { echo "::error::pr-checks: with $1, a failed check left the lane $2, want $3"; fail=1; }
+          }
+          want "both checks advisory" "$ADVISORY" success
+          want "zavet-blocking" "$ZAVET" failure
+          want "react-doctor-blocking" "$REACT_DOCTOR" failure
+          exit "$fail"
 
       # Every job that runs the caller's code is one leg of the `lanes` matrix,
       # listed by pick's plan only when it has work, so a pull request shows no
@@ -1650,7 +1715,7 @@ jobs:
           # each is gated on something a commitlint-only lane has off.
           # `steps.checkout.outcome` counts: the checkout itself needs a phase or zavet.
           GATES = ('matrix.phases', 'matrix.hk', 'matrix.zavet', 'matrix.react_doctor', 'matrix.dependency_check', 'matrix.coverage_upload',
-                   'steps.zavet.outputs', 'steps.react-doctor.outputs', 'steps.checkout.outcome')
+                   'steps.zavet.outputs', 'steps.react-doctor.outputs', 'steps.zavet.outcome', 'steps.checkout.outcome')
           for st in steps[1:-1]:
               if not any(g in str(st.get('if', '')) for g in GATES):
                   errors.append('lanes step %r must skip on a lane that only runs commitlint.' % (st.get('name') or st.get('uses')))

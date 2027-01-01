@@ -535,24 +535,44 @@ jobs:
       # in place, a report without it deletes it, and no report (the step
       # skipped this push) leaves it as it was. A comment that cannot be written
       # never decides the verdict.
-      - id: reports
-        if: (inputs.zavet || inputs.react-doctor) && github.event_name == 'pull_request' && needs.lanes.result != 'skipped'
+      #
+      # One download per report, each into its own folder: download-artifact
+      # makes a folder per artifact only when two or more match, so one pattern
+      # for both lost the kind whenever a single report was there. By `pattern`,
+      # not `name`, which is an error when the report is not there, and with
+      # `merge-multiple`, which unpacks into `path` however many match. A stalled
+      # download retries for about 3 minutes, and two would outlast this job.
+      - id: zavet-report
+        if: inputs.zavet && github.event_name == 'pull_request' && needs.lanes.result != 'skipped'
         continue-on-error: true
+        timeout-minutes: 1
         uses: actions/download-artifact@v8
         with:
-          pattern: pr-checks-comment-*-${{ needs.pick.outputs.key }}
-          path: ${{ runner.temp }}/reports
+          pattern: pr-checks-comment-zavet-${{ needs.pick.outputs.key }}
+          path: ${{ runner.temp }}/reports/zavet
+          merge-multiple: true
+      - id: react-doctor-report
+        if: inputs.react-doctor && github.event_name == 'pull_request' && needs.lanes.result != 'skipped'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/download-artifact@v8
+        with:
+          pattern: pr-checks-comment-react-doctor-${{ needs.pick.outputs.key }}
+          path: ${{ runner.temp }}/reports/react-doctor
+          merge-multiple: true
+      # A download that failed may leave half a report, which is not a clean one.
       - id: comments
-        if: steps.reports.outcome == 'success'
+        if: steps.zavet-report.outcome == 'success' || steps.react-doctor-report.outcome == 'success'
         env:
           DIR: ${{ runner.temp }}/reports
-          KEY: ${{ needs.pick.outputs.key }}
+          ZAVET: ${{ steps.zavet-report.outcome }}
+          REACT_DOCTOR: ${{ steps.react-doctor-report.outcome }}
         run: |
-          for kind in zavet react-doctor; do
-            report="$DIR/pr-checks-comment-$kind-$KEY"
-            [ -d "$report" ] || continue
-            if [ -s "$report/comment.md" ]; then echo "$kind=$report/comment.md"; else echo "$kind=delete"; fi
-          done >> "$GITHUB_OUTPUT"
+          comment() {
+            if [ "$2" != success ] || [ ! -d "$DIR/$1" ]; then return 0; fi
+            if [ -s "$DIR/$1/comment.md" ]; then echo "$1=$DIR/$1/comment.md"; else echo "$1=delete"; fi
+          }
+          { comment zavet "$ZAVET"; comment react-doctor "$REACT_DOCTOR"; } >> "$GITHUB_OUTPUT"
       - if: steps.comments.outputs.zavet != ''
         continue-on-error: true
         uses: dodi-smart/.github/actions/sticky-comment@v1

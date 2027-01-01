@@ -1999,6 +1999,77 @@ jobs:
           print('only PR Checks holds pull-requests: write, and it posts the coverage, zavet and React Doctor comments from artifacts')
           PY
 
+      # download-artifact gives each artifact a folder of its own only when two or
+      # more match: a single match lands straight in `path`. So the steps run here
+      # against what the action leaves for no report, one and both, beside the
+      # run's other artifacts.
+      - name: pr-checks finds the zavet and React Doctor reports, one or both
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import fnmatch, os, re, subprocess, sys, tempfile
+          from lib import load, uses, D
+          summary = load('.github/workflows/pr-checks.yml')['jobs']['pr-checks']['steps']
+          comments = next(st for st in summary if st.get('id') == 'comments')
+          downloads = [st for st in summary[:summary.index(comments)] if 'actions/download-artifact@' in uses(st)]
+          errors = []
+          if not downloads or not all(st.get('continue-on-error') for st in downloads):
+              errors.append('PR Checks must download the reports on continue-on-error: a comment never decides the verdict.')
+          if not all(st.get('timeout-minutes') == 1 for st in downloads):
+              errors.append('PR Checks must give each report download one minute: stalled ones retry for longer than the job may run.')
+          if any('pattern' not in st['with'] for st in downloads):
+              errors.append('PR Checks must download the reports by pattern: a name that is not there is an error on every run without that report.')
+          if any(st['with'].get('merge-multiple') is not True for st in downloads):
+              errors.append('PR Checks must download each report with merge-multiple: a folder per artifact would read as a clean report.')
+
+          # BROKEN: comment.md is missing because the download broke off, not because the report is clean.
+          POST, CLEAN, BROKEN = {'failed': 'true', 'comment.md': 'text'}, {'failed': 'false'}, {'failed': 'true'}
+          ZAVET, DOCTOR = 'pr-checks-comment-zavet-k1', 'pr-checks-comment-react-doctor-k1'
+          OTHERS = {'pr-checks-coverage-k1': CLEAN, 'pr-checks-comment-zavet-k2': POST, 'pr-checks-comment-react-doctor-k2': POST}
+
+          def run(reports):
+              """What the comments step outputs: the comment's text, or `delete`, by kind."""
+              artifacts = {**OTHERS, **reports}
+              with tempfile.TemporaryDirectory() as temp:
+                  known = {'runner.temp': temp, 'needs.pick.outputs.key': 'k1'}
+                  def render(value):
+                      return re.sub(re.escape(D.strip()) + r'\s*(\S+)\s*}}', lambda m: known[m[1]], str(value))
+                  for st in downloads:
+                      path = render(st['with']['path'])
+                      found = fnmatch.filter(artifacts, render(st['with'].get('pattern') or st['with'].get('name')))
+                      flat = len(found) == 1 or st['with'].get('merge-multiple')
+                      for name in found:
+                          folder = path if flat else os.path.join(path, name)
+                          os.makedirs(folder, exist_ok=True)
+                          for file, text in artifacts[name].items():
+                              with open(os.path.join(folder, file), 'w') as f:
+                                  f.write(text)
+                      known['steps.%s.outcome' % st['id']] = 'failure' if any(artifacts[name] is BROKEN for name in found) else 'success'
+                  out = os.path.join(temp, 'out')
+                  open(out, 'w').close()
+                  env = {k: render(v) for k, v in comments['env'].items()}
+                  subprocess.run(['bash', '-e', '-c', comments['run']], check=True, env={'PATH': os.environ['PATH'], 'GITHUB_OUTPUT': out, **env})
+                  with open(out) as f:
+                      got = dict(line.split('=', 1) for line in f.read().splitlines())
+                  return {k: v if v == 'delete' else open(v).read() for k, v in got.items()}
+
+          for what, reports, want in (
+              ('no report', {}, {}),
+              ('only zavet, failing', {ZAVET: POST}, {'zavet': 'text'}),
+              ('only zavet, clean', {ZAVET: CLEAN}, {'zavet': 'delete'}),
+              ('only React Doctor, with findings', {DOCTOR: POST}, {'react-doctor': 'text'}),
+              ('only React Doctor, clean', {DOCTOR: CLEAN}, {'react-doctor': 'delete'}),
+              ('both, zavet clean', {ZAVET: CLEAN, DOCTOR: POST}, {'zavet': 'delete', 'react-doctor': 'text'}),
+              ('a zavet download that failed half way', {ZAVET: BROKEN, DOCTOR: POST}, {'react-doctor': 'text'}),
+          ):
+              got = run(reports)
+              if got != want:
+                  errors.append('%s: the comments step must output %r, got %r.' % (what, want, got))
+          if errors:
+              sys.exit('::error::' + ' '.join(errors))
+          print('each report updates or deletes its own comment, alone or beside the other, and no report leaves both')
+          PY
+
       # Each agent workflow used to run the picker as its own hosted job, needed
       # by the agent job. That billed two hosted starts before a proceeding run
       # ever reached the agent. Now the picker is a STEP inside `gate`, after

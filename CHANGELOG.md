@@ -1,3 +1,9 @@
+## [1.72.0](https://github.com/dodi-smart/.github/compare/v1.71.5...v1.72.0) (2027-01-01)
+
+### ✨ Features
+
+* **zavet-check:** run `zavet check` on the records of every pull request ([#333](https://github.com/dodi-smart/.github/issues/333)) ([c9081ea](https://github.com/dodi-smart/.github/commit/c9081eaa2955587d6534cd2e36481abfbd1e268c))
+
 ## [1.71.5](https://github.com/dodi-smart/.github/compare/v1.71.4...v1.71.5) (2027-01-01)
 
 ### 🐛 Bug Fixes

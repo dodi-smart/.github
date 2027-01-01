@@ -1,3 +1,9 @@
+## [1.72.1](https://github.com/dodi-smart/.github/compare/v1.72.0...v1.72.1) (2027-01-01)
+
+### 🐛 Bug Fixes
+
+* **pr-checks:** fail the lane when a blocking zavet or React Doctor check fails ([#334](https://github.com/dodi-smart/.github/issues/334)) ([908c24f](https://github.com/dodi-smart/.github/commit/908c24fec7651ca620813b52d3cd34c3a18c2635))
+
 ## [1.72.0](https://github.com/dodi-smart/.github/compare/v1.71.5...v1.72.0) (2027-01-01)
 
 ### ✨ Features

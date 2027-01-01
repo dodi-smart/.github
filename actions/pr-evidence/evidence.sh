@@ -3,9 +3,9 @@
 #
 # Three kinds of evidence live in three places. A pull request artifact is a
 # view: anyone with write access can overwrite one by number, so nothing here
-# trusts its content. State lives in comments: the checklist and the quiz are
-# task lists the org App keeps, and the smoke summary is the author's own
-# comment, found by its marker AND its author. One status, `evidence / gate`,
+# trusts its content. State lives in comments: the checklist is a task list the
+# org App keeps, and the smoke summary is the author's own comment, found by
+# its marker AND its author. One status, `evidence / gate`,
 # posted by the App, says whether the evidence the level asks for is there.
 #
 #   evidence.sh team        (PROPERTIES, REPO)   -> the review team's slug and @org/slug
@@ -15,7 +15,7 @@
 #   evidence.sh smoke       (SMOKE_PATH, HEAD_TREE, LEVEL, REPO, PR) -> the smoke result, judged
 #   evidence.sh checklist   (CHECKLIST_RESULT)   -> {present, items, ticked, open, complete, roles}
 #   evidence.sh checks      (REPO, HEAD_SHA, REQUIRED_CHECK) -> success | pending | failure | unknown
-#   evidence.sh gate        (LEVEL, SMOKE, CHECKLIST, CHECKS, QUIZ, QUIZ_REQUIRED) -> state, description
+#   evidence.sh gate        (LEVEL, SMOKE, CHECKLIST, CHECKS) -> state, description
 #   evidence.sh substantive (REPO, FROM, TO, FROM_TREE, TO_TREE, FROM_SIZE, PR) -> true | false
 #   evidence.sh size        (REPO, PR) -> changed lines outside tests and docs
 #   evidence.sh guide-plan  (EVENT_ACTION, LABEL, LEVEL, GUIDE, HEAD_TREE, SUBSTANTIVE) -> action, asked
@@ -44,7 +44,7 @@ out_block() {
 }
 rank() { case "${1:-}" in L0) echo 0 ;; L1) echo 1 ;; L2) echo 2 ;; L3) echo 3 ;; *) echo -1 ;; esac; }
 
-# team: the review team, by the rule pr-checklist and the quiz use
+# team: the review team, by the rule pr-checklist uses
 # (checklist.sh team): the `review_team` property's slug, empty when unset, `?`
 # when it could not be read. Only a slug is mentioned and asked for review.
 team() {
@@ -84,11 +84,10 @@ guide-state() {
   echo "$s"
 }
 
-# comments: list the pull request's comments once and keep the four this
+# comments: list the pull request's comments once and keep the three this
 # reads, with their ids, node ids, links and bodies. The App's own (checklist,
-# quiz, index) by the App's login; the smoke
-# summary by the pull request's author, because the author attests to it and
-# a marker in anyone else's comment is a quote.
+# index) by the App's login; the smoke summary by the pull request's author,
+# because the author attests to it and a marker in anyone else's comment is a quote.
 comments() {
   : "${REPO:?}" "${PR:?}" "${AUTHOR:?}"
   local all dir
@@ -113,10 +112,9 @@ comments() {
   }
   pick smoke-summary author
   pick pr-checklist app
-  pick pr-quiz app
   pick pr-evidence app
   rm -f "$all"
-  echo "comments read: $(find "$dir" -name '*.md' | wc -l | tr -d ' ') of 4 found"
+  echo "comments read: $(find "$dir" -name '*.md' | wc -l | tr -d ' ') of 3 found"
 }
 
 # smoke: the author's smoke result, judged against the head tree and level.
@@ -195,46 +193,32 @@ checks() {
   echo "${REQUIRED_CHECK:-required check}: $r"
 }
 
-# Whether the quiz holds the merge: only with QUIZ_REQUIRED, and only at L3.
-# gate decides with it and the index labels with it, so both say the same.
-# shellcheck disable=SC2016
-QUIZ_NEEDED='def quiz_needed($level; $qreq):
-  $qreq == "true" and (({"L0": 0, "L1": 1, "L2": 2, "L3": 3}[$level] // -1) >= 3);'
-
 # gate: the one status. Per level:
 #   all     the required check green on the head: pending while it runs, so
 #           the status says wait rather than fail
 #   L0, L1  the checklist complete; at L1 a smoke result is shown, never required
 #   L2, L3  also a smoke result on the head tree, at the level's depth (L2 S2,
 #           L3 S3), whose verdict is not fail
-#   quiz    required only when QUIZ_REQUIRED is true, and only at L3: passed,
-#           or the walkthrough confirmed. At L2, or without QUIZ_REQUIRED, it
-#           is shown as advisory.
 gate() {
   local r
   # shellcheck disable=SC2016
   r=$(jq -cn --arg level "${LEVEL:-}" --argjson smoke "${SMOKE:-null}" --argjson cl "${CHECKLIST:-null}" \
-             --arg checks "${CHECKS:-unknown}" --argjson quiz "${QUIZ:-null}" --arg qreq "${QUIZ_REQUIRED:-false}" "$QUIZ_NEEDED"'
+             --arg checks "${CHECKS:-unknown}" '
     def rank: {"L0": 0, "L1": 1, "L2": 2, "L3": 3}[.] // -1;
     ($level | rank) as $r
     | ($smoke // {state: "missing", ok: false}) as $s
     | ($cl // {present: false, complete: false, open: []}) as $c
-    | (($quiz // {}).status // "absent") as $q
-    | ($q | IN("passed", "walkthrough-done")) as $qok
-    | quiz_needed($level; $qreq) as $qneed
     | [ (if $r < 0 then "level unknown" else empty end),
         (if $checks == "success" or $checks == "pending" then empty else "checks \($checks)" end),
         (if ($c.present | not) then "checklist missing" elif ($c.complete | not) then "checklist open: \($c.open | join(", "))" else empty end),
-        (if $r >= 2 and ($s.ok | not) then "smoke \($s.state)" else empty end),
-        (if $qneed and ($qok | not) then "quiz \($q)" else empty end) ] as $block
+        (if $r >= 2 and ($s.ok | not) then "smoke \($s.state)" else empty end) ] as $block
     | {state: (if $block != [] then "failure" elif $checks == "pending" then "pending" else "success" end),
        blocking: ($block + (if $checks == "pending" then ["checks pending"] else [] end)),
        parts: {
          checks: $checks,
          smoke: (if $r < 1 then "n/a" else "\($s.state)\(if $r == 1 then " (advisory)" else "" end)" end),
-         checklist: (if $c.present then "\($c.ticked)/\($c.items)" else "missing" end),
-         quiz: (if $r < 2 then "n/a" else "\($q)\(if $qneed then "" else " (advisory)" end)" end)}}
-    | .description = ("\($level): checks \(.parts.checks) · smoke \(.parts.smoke) · checklist \(.parts.checklist) · quiz \(.parts.quiz)" | .[:140])')
+         checklist: (if $c.present then "\($c.ticked)/\($c.items)" else "missing" end)}}
+    | .description = ("\($level): checks \(.parts.checks) · smoke \(.parts.smoke) · checklist \(.parts.checklist)" | .[:140])')
   out state "$(jq -r .state <<<"$r")"
   out description "$(jq -r .description <<<"$r")"
   out_block gate "$r"
@@ -397,10 +381,9 @@ index() {
   # shellcheck disable=SC2016
   jq -rn --argjson st0 "$state" --arg level "${LEVEL:-}" --arg reasons "${REASONS:-}" --arg head "${HEAD_SHA:-}" \
          --argjson gate "${GATE:-null}" --argjson smoke "${SMOKE:-null}" --argjson cl "${CHECKLIST:-null}" \
-         --argjson quiz "${QUIZ:-null}" --arg qreq "${QUIZ_REQUIRED:-false}" --arg mention "${MENTION:-}" \
-         --arg cl_url "${CHECKLIST_URL:-}" --arg quiz_url "${QUIZ_URL:-}" --arg record "${RECORD_URL:-}" \
+         --arg mention "${MENTION:-}" --arg cl_url "${CHECKLIST_URL:-}" --arg record "${RECORD_URL:-}" \
          --arg asked "${GUIDE_ASKED:-}" --arg requested "${REQUESTED:-}" \
-         --arg md "$guide_md" --arg run "${RUN_URL:-}" "$QUIZ_NEEDED$GUIDE_ROW"'
+         --arg md "$guide_md" --arg run "${RUN_URL:-}" "$GUIDE_ROW"'
     def ok($b): if $b then "✅" else "❌" end;
     ($st0 | .head = $head
       | if $asked != "" then .guide.asked = $asked else . end
@@ -420,9 +403,6 @@ index() {
        else empty end),
       guide_row($st; $level),
       (if $cl != null then "| Checklist | \(if $cl.present then "\($cl.ticked)/\($cl.items)\(if $cl.open != [] then ", open: \($cl.open | join(", "))" else "" end)\([($cl.roles // {}) | to_entries[] | select(.value.submitted) | "\(.key) by @\(.value.submitted_by)"] | if . == [] then "" else ", submitted: " + join(", ") end)" else "not written yet" end) | \(link("comment"; $cl_url)) |" else empty end),
-      (if $quiz != null and ($quiz.status // "absent") != "absent" then
-        "| Quiz | \(if $quiz.status == "regenerating" and ($quiz.outdated // "") != "" then "**outdated** for \($quiz.outdated[:7])" else $quiz.status end)\(if ($quiz.answered_by // []) != [] then " by \($quiz.answered_by | map("@" + .) | join(", "))" else "" end)\(if quiz_needed($level; $qreq) then "" else " (advisory)" end) | \(link("comment"; $quiz_url)) |"
-       else empty end),
       (if ($st.record // "") != "" then "| Merge record | written at merge | \(link("artifact"; $st.record)) |" else empty end),
       "",
       (if $md != "" then
@@ -479,7 +459,7 @@ record() {
   [ -n "$statuses" ] || statuses=$("$HERE/../merge-gate/statuses.sh" read "${REPO:?}" "$(jq -r .head.sha <<<"$pr")") || statuses=null
   # shellcheck disable=SC2016
   jq -rn --argjson pr "$pr" --argjson st "${STATE:-{\}}" --arg level "${LEVEL:-}" --arg reasons "${REASONS:-}" \
-         --argjson cl "${CHECKLIST:-null}" --argjson quiz "${QUIZ:-null}" --argjson smoke "${SMOKE:-null}" \
+         --argjson cl "${CHECKLIST:-null}" --argjson smoke "${SMOKE:-null}" \
          --argjson statuses "$statuses" --arg app "${APP_LOGIN:-}" --arg tree "${HEAD_TREE:-}" '
     def sha7: (. // "")[:7];
     def date: if . == null or . == "" then "" else (.[8:10] + "." + .[5:7] + "." + .[0:4]) end;
@@ -498,7 +478,7 @@ record() {
       "## Verdicts",
       "",
       (if $statuses == null then "The verdicts could not be read." else
-       ([$statuses[] | select($app != "" and .creator == $app and .context != "quiz / record")] | group_by(.context) | map(max_by(.id))) as $v
+       ([$statuses[] | select($app != "" and .creator == $app)] | group_by(.context) | map(max_by(.id))) as $v
        | if $v == [] then "None from the org App." else ($v[] | "- `\(.context)`: \(.state)") end end),
       "",
       "## Smoke test",
@@ -513,14 +493,6 @@ record() {
             "",
             "| Section | Submitted by |", "|---|---|",
             (($cl.roles // {}) | to_entries[] | "| \(.key) | \(if .value.submitted then "@\(.value.submitted_by), \(.value.submitted_at | date)" else "_not submitted_" end) |")
-       end),
-      "",
-      "## Quiz",
-      "",
-      (if $quiz == null or ($quiz.status // "absent") == "absent" then "No quiz."
-       else "\($quiz.status), generation \($quiz.gen), attempt \($quiz.attempt) of \($quiz.attempts)\(if ($quiz.answered_by // []) != [] then ", by \($quiz.answered_by | map("@" + .) | join(", "))" else "" end).",
-            "",
-            ($quiz.history // [] | if . == [] then empty else (.[] | "- generation \(.gen), attempt \(.attempt): \(.result), by @\(.by), \(.at | date)") end)
        end)'
 }
 

@@ -5,22 +5,21 @@
 #   - artifacts (the review guide, the smoke report, the merge record) are
 #     views. Anyone with write access can overwrite one by number, and a PUT by
 #     name matches only the same identity's, so no rule here reads one.
-#   - state lives in comments: the checklist and the quiz, which the org App
-#     keeps, and the smoke summary, the author's own comment, which counts only
-#     when its author is the pull request's.
+#   - state lives in comments: the checklist, which the org App keeps, and the
+#     smoke summary, the author's own comment, which counts only when its
+#     author is the pull request's.
 #   - `evidence / gate` is posted by the App on every event, from the level
 #     and those comments. A ruleset requires it and pins it to the App.
 #
 # Three jobs:
 #   evidence  scripts only, on every event: the level, the comments read once,
 #             the pre-merge checklist graded from its edit history, smoke
-#             freshness by tree, the required check, the quiz state, the gate
-#             and the `pr-evidence` index comment. What a dropped run would
-#             have done is read from state, not from the event: a guide is
-#             asked for while none is recorded, the review team while the
-#             index does not record it asked and no one reviewed, the merge
-#             record while a merged pull request has none. It never runs a
-#             model.
+#             freshness by tree, the required check, the gate and the
+#             `pr-evidence` index comment. What a dropped run would have done
+#             is read from state, not from the event: a guide is asked for
+#             while none is recorded, the review team while the index does not
+#             record it asked and no one reviewed, the merge record while a
+#             merged pull request has none. It never runs a model.
 #   guide     a model, never on a push: the `review-guide` skill from the org
 #             plugins writes an HTML guide and its Markdown twin, and hands
 #             both on. A push only marks the guide outdated; a new one comes with the
@@ -47,9 +46,6 @@
 #           && contains(github.event.comment.body, '<!-- dodi-sticky: post-merge -->'))
 #       uses: dodi-smart/.github/.github/workflows/pr-checklist.yml@v1
 #       secrets: inherit
-#     quiz:
-#       uses: dodi-smart/.github/.github/workflows/pr-quiz.yml@v1
-#       secrets: inherit
 #     evidence:
 #       uses: dodi-smart/.github/.github/workflows/pr-evidence.yml@v1
 #       secrets: inherit
@@ -69,9 +65,6 @@ name: PR Evidence
 on:
   workflow_call:
     inputs:
-      # "true": the quiz holds the merge at L3. At L2, and until then, it is shown
-      # as advisory.
-      quiz-required: { type: boolean, default: false }
       # Write the review guide with a model. false keeps everything else.
       guide: { type: boolean, default: true }
       # pr-level's knobs, the same as pr-checklist's. Pass the same values to both.
@@ -90,7 +83,6 @@ on:
       CLAUDE_CODE_OAUTH_TOKEN: { required: false }
       GH_APP_CLIENT_ID:        { required: false }
       GH_APP_PRIVATE_KEY:      { required: false }
-      PR_QUIZ_KEY:             { required: false }   # verifies the quiz comment's state
       AGENT_ENV_SECRET:        { required: false }
     outputs:
       level:
@@ -114,10 +106,8 @@ jobs:
   # closed one only when merged, a label only when it requests the guide, an
   # edit only of its title, body or base by a person, a review request only by
   # a person (the App's own follows a run that already asked). A comment: the
-  # smoke summary by a person (the author check is the script's), the checklist
-  # as a person ticks a Submit or Reopen box or the App first writes it, and the quiz only as the App
-  # writes it, and only when its status changed: the state is written with
-  # sorted keys, so `"status":"<s>"` is literal text, and a tick costs no run.
+  # smoke summary by a person (the author check is the script's), and the
+  # checklist as a person ticks a Submit or Reopen box or the App first writes it.
   # Never this workflow's own comment. A finished PR Checks run on a pull
   # request of this repository, not cancelled or skipped: the required check
   # may have turned. A cancelled run is one a push replaced, and the new head's
@@ -138,15 +128,7 @@ jobs:
         && ((contains(github.event.comment.body, '<!-- dodi-sticky: smoke-summary -->') && github.event.sender.type != 'Bot')
           || (contains(github.event.comment.body, '<!-- dodi-sticky: pr-checklist -->') && github.event.comment.user.type == 'Bot'
             && (github.event.action == 'created' || (github.event.sender.type != 'Bot'
-              && (contains(github.event.comment.body, '[x] Submit') || contains(github.event.comment.body, '[x] Reopen')))))
-          || (contains(github.event.comment.body, '<!-- dodi-sticky: pr-quiz -->') && github.event.comment.user.type == 'Bot' && github.event.sender.type == 'Bot'
-            && (github.event.action == 'created'
-              || contains(github.event.changes.body.from, '"status":"open"') != contains(github.event.comment.body, '"status":"open"')
-              || contains(github.event.changes.body.from, '"status":"failed"') != contains(github.event.comment.body, '"status":"failed"')
-              || contains(github.event.changes.body.from, '"status":"passed"') != contains(github.event.comment.body, '"status":"passed"')
-              || contains(github.event.changes.body.from, '"status":"regenerating"') != contains(github.event.comment.body, '"status":"regenerating"')
-              || contains(github.event.changes.body.from, '"status":"walkthrough"') != contains(github.event.comment.body, '"status":"walkthrough"')
-              || contains(github.event.changes.body.from, '"status":"walkthrough-done"') != contains(github.event.comment.body, '"status":"walkthrough-done"')))))
+              && (contains(github.event.comment.body, '[x] Submit') || contains(github.event.comment.body, '[x] Reopen')))))))
       || (github.event_name == 'workflow_run'
         && github.event.workflow_run.head_repository.full_name == github.repository
         && github.event.workflow_run.pull_requests[0].number
@@ -173,7 +155,6 @@ jobs:
         ${{ github.event_name == 'workflow_run' && 'checks'
           || github.event_name == 'issue_comment' && (contains(github.event.comment.body, '<!-- dodi-sticky: smoke-summary -->') && 'smoke' || 'comment')
           || github.event.action }}
-      HAS_QUIZ_KEY: ${{ secrets.PR_QUIZ_KEY != '' }}
       HAS_AGENT:    ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
       RUN_URL:      ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     outputs:
@@ -291,7 +272,7 @@ jobs:
           properties: ${{ toJson(github.event.repository.custom_properties) }}
           token:      ${{ steps.app.outputs.token }}
 
-      # One listing for the four comments this reads.
+      # One listing for the three comments this reads.
       - id: comments
         if: steps.head.outputs.proceed == 'true'
         uses: dodi-smart/.github/actions/pr-evidence@v1
@@ -300,22 +281,6 @@ jobs:
           number:    ${{ env.PR_NUMBER }}
           author:    ${{ steps.head.outputs.author }}
           app-login: ${{ steps.app.outputs.login }}
-
-      # Only the body the App last recorded counts: a passed quiz pasted back
-      # from the comment's edit history verifies, but is not the record.
-      - id: quiz
-        if: steps.head.outputs.proceed == 'true' && env.HAS_QUIZ_KEY == 'true' && steps.comments.outputs.pr-quiz-path != ''
-        uses: dodi-smart/.github/actions/pr-quiz@v1
-        with:
-          command:   read
-          key:       ${{ secrets.PR_QUIZ_KEY }}
-          # Every event, workflow_run included: the action's own default knows
-          # only pull_request and issue_comment, and the state's signature
-          # covers the number, so without it a valid quiz reads as invalid.
-          number:    ${{ env.PR_NUMBER }}
-          body-path: ${{ steps.comments.outputs.pr-quiz-path }}
-          app-login: ${{ steps.app.outputs.login }}
-          token:     ${{ steps.app.outputs.token }}
 
       - id: smoke
         if: steps.head.outputs.proceed == 'true'
@@ -451,19 +416,6 @@ jobs:
           label:  agent:evidence
           token:  ${{ steps.app.outputs.token }}
 
-      # pr-ready ran again: an outdated quiz asks for new questions through its
-      # request label, since a comment event does not start the quiz's model.
-      - if: >-
-          env.EVENT_KIND == 'smoke' && steps.head.outputs.merged != 'true'
-          && fromJSON(steps.quiz.outputs.state || '{}').status == 'regenerating'
-        env:
-          GH_TOKEN: ${{ steps.app.outputs.token }}
-          REPO:     ${{ github.repository }}
-        run: |
-          gh api "/repos/$REPO/issues/$PR_NUMBER/labels" -f "labels[]=agent:quiz" --silent \
-            && echo "asked for new quiz questions" \
-            || echo "::warning title=New questions not requested::the agent:quiz label could not be applied."
-
       - id: gate
         if: steps.head.outputs.proceed == 'true'
         uses: dodi-smart/.github/actions/pr-evidence@v1
@@ -473,8 +425,6 @@ jobs:
           smoke:         ${{ steps.smoke.outputs.smoke }}
           checklist:     ${{ steps.checklist.outputs.checklist }}
           checks:        ${{ steps.checks.outputs.checks }}
-          quiz:          ${{ steps.quiz.outputs.state }}
-          quiz-required: ${{ inputs.quiz-required }}
 
       - name: Post evidence / gate
         if: steps.gate.outcome == 'success' && steps.head.outputs.merged != 'true'
@@ -537,7 +487,6 @@ jobs:
           head-tree:      ${{ steps.head.outputs.tree }}
           app-login:      ${{ steps.app.outputs.login }}
           smoke:          ${{ steps.smoke.outputs.smoke }}
-          quiz:           ${{ steps.quiz.outputs.state }}
           checklist:      ${{ steps.checklist.outputs.checklist }}
 
       - id: publish-record
@@ -585,11 +534,8 @@ jobs:
           gate:          ${{ steps.gate.outputs.gate }}
           smoke:         ${{ steps.smoke.outputs.smoke }}
           checklist:     ${{ steps.checklist.outputs.checklist }}
-          quiz:          ${{ steps.quiz.outputs.state }}
-          quiz-required: ${{ inputs.quiz-required }}
           mention:       ${{ steps.team.outputs.mention }}
           checklist-url: ${{ steps.comments.outputs.pr-checklist-url }}
-          quiz-url:      ${{ steps.comments.outputs.pr-quiz-url }}
           record-url:    ${{ steps.publish-record.outputs.url }}
           guide-asked:   ${{ steps.decide.outputs.guide == 'true' && steps.plan.outputs.asked || '' }}
           requested:     ${{ (steps.ask.outputs.record == 'true' || steps.request.outputs.ok == 'true') && steps.team.outputs.team || '' }}

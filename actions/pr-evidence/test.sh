@@ -83,15 +83,13 @@ SM=$'<!-- dodi-sticky: smoke-summary -->\nSmoke\n<!-- smoke-result -->\n<details
 jq -n --arg sm "$SM" '[[
   {id: 1, html_url: "u1", user: {login: "mallory", type: "User"}, body: ($sm | sub("S2"; "S3"))},
   {id: 2, html_url: "u2", user: {login: "Alice", type: "User"}, body: $sm},
-  {id: 3, html_url: "u3", user: {login: "other[bot]", type: "Bot"}, body: "<!-- dodi-sticky: pr-checklist -->\nforged"},
-  {id: 4, node_id: "IC_4", html_url: "u4", user: {login: "app[bot]", type: "Bot"}, body: "<!-- dodi-sticky: pr-checklist -->\n- [x] A <!-- item:a -->"}],
- [{id: 5, html_url: "u5", user: {login: "app[bot]", type: "Bot"}, body: "<!-- dodi-sticky: pr-quiz -->\nquiz"}]]' \
+  {id: 3, html_url: "u3", user: {login: "other[bot]", type: "Bot"}, body: "<!-- dodi-sticky: pr-checklist -->\nforged"}],
+ [{id: 4, node_id: "IC_4", html_url: "u4", user: {login: "app[bot]", type: "Bot"}, body: "<!-- dodi-sticky: pr-checklist -->\n- [x] A <!-- item:a -->"}]]' \
   | jq -c '.[]' > "$WORK/stub/_repos_o_r_issues_7_comments"
 run env REPO=o/r PR=7 AUTHOR=alice APP_LOGIN='app[bot]' "$E" comments
 same "one listing"                          "$(wc -l < "$WORK/calls" | tr -d ' ')" 1
 same "the author's smoke summary, not a quote" "$(got smoke-summary-id)" 2
-same "the App's checklist, not another bot's" "$(got pr-checklist-id) $(got pr-checklist-node-id)" '4 IC_4'
-same "a later page is read"                 "$(got pr-quiz-id)" 5
+same "the App's checklist from a later page, not another bot's" "$(got pr-checklist-id) $(got pr-checklist-node-id)" '4 IC_4'
 same "no index yet"                         "$(got pr-evidence-id)" ''
 SMOKE_FILE=$(got smoke-summary-path)
 same "the App's checklist body is kept" "$(grep -c "item:a" "$(got pr-checklist-path)")" 1
@@ -146,31 +144,25 @@ same "no required check is success, no call" "$(got checks) $(wc -l < "$WORK/cal
 echo "gate"
 S_OK='{"state":"ok","ok":true}'; S_STALE='{"state":"stale","ok":false}'
 C_DONE='{"present":true,"complete":true,"ticked":7,"items":7,"open":[]}'; C_OPEN='{"present":true,"complete":false,"ticked":5,"items":7,"open":["rollback"]}'
-Q_PASS='{"status":"passed"}'; Q_OPEN='{"status":"open"}'
-gate() { run env LEVEL="$1" SMOKE="$2" CHECKLIST="$3" QUIZ="$4" QUIZ_REQUIRED="${5:-false}" CHECKS="${6:-success}" "$E" gate; got state; }
-same "L0: the checklist alone"              "$(gate L0 null "$C_DONE" null)" success
-same "L0: an open checklist fails"          "$(gate L0 null "$C_OPEN" null)" failure
-same "running checks: pending, not failure" "$(gate L0 null "$C_DONE" null false pending)" pending
+gate() { run env LEVEL="$1" SMOKE="$2" CHECKLIST="$3" CHECKS="${4:-success}" "$E" gate; got state; }
+same "L0: the checklist alone"              "$(gate L0 null "$C_DONE")" success
+same "L0: an open checklist fails"          "$(gate L0 null "$C_OPEN")" failure
+same "running checks: pending, not failure" "$(gate L0 null "$C_DONE" pending)" pending
 same "and says what it waits for"           "$(got gate | jq -r '.blocking | join(";")')" 'checks pending'
-same "red checks fail"                      "$(gate L0 null "$C_DONE" null false failure)" failure
-same "unread checks fail"                   "$(gate L0 null "$C_DONE" null false unknown)" failure
-same "pending with another blocker is failure" "$(gate L0 null "$C_OPEN" null false pending)" failure
-same "L1: no smoke is fine"                 "$(gate L1 '{"state":"missing","ok":false}' "$C_DONE" null)" success
+same "red checks fail"                      "$(gate L0 null "$C_DONE" failure)" failure
+same "unread checks fail"                   "$(gate L0 null "$C_DONE" unknown)" failure
+same "pending with another blocker is failure" "$(gate L0 null "$C_OPEN" pending)" failure
+same "L1: no smoke is fine"                 "$(gate L1 '{"state":"missing","ok":false}' "$C_DONE")" success
 same "L1 says smoke is advisory"            "$(got description | grep -c 'smoke missing (advisory)')" 1
-same "L2: stale smoke fails"                "$(gate L2 "$S_STALE" "$C_DONE" "$Q_OPEN")" failure
+same "L2: stale smoke fails"                "$(gate L2 "$S_STALE" "$C_DONE")" failure
 same "and says so"                          "$(got gate | jq -r '.blocking | join(";")')" 'smoke stale'
-same "L2: fresh smoke, done list, open quiz (advisory)" "$(gate L2 "$S_OK" "$C_DONE" "$Q_OPEN")" success
-same "L2: a required quiz is still advisory" "$(gate L2 "$S_OK" "$C_DONE" "$Q_OPEN" true)" success
-same "and says so"                          "$(got description | grep -c 'quiz open (advisory)')" 1
-same "L3: a required quiz that is open fails" "$(gate L3 "$S_OK" "$C_DONE" "$Q_OPEN" true)" failure
-same "and blocks on it"                     "$(got gate | jq -r '.blocking | join(";")')" 'quiz open'
-same "L3: a failed attempt is not a pass"   "$(gate L3 "$S_OK" "$C_DONE" '{"status":"failed"}' true)" failure
-same "L3: without quiz-required it is advisory" "$(gate L3 "$S_OK" "$C_DONE" "$Q_OPEN")" success
-same "L3: a required quiz passed"           "$(gate L3 "$S_OK" "$C_DONE" "$Q_PASS" true)" success
-same "L3: a confirmed walkthrough counts"   "$(gate L3 "$S_OK" "$C_DONE" '{"status":"walkthrough-done"}' true)" success
-same "L3: a missing checklist fails"        "$(gate L3 "$S_OK" '{"present":false,"complete":false,"open":[]}' "$Q_PASS")" failure
-same "an unknown level fails"               "$(gate '' "$S_OK" "$C_DONE" null)" failure
-gate L3 "$S_STALE" "$C_OPEN" "$Q_OPEN" true pending > /dev/null
+same "L2: fresh smoke and a done list pass" "$(gate L2 "$S_OK" "$C_DONE")" success
+same "L3: the same evidence is enough"      "$(gate L3 "$S_OK" "$C_DONE")" success
+same "the description names each part"      "$(got description)" 'L3: checks success · smoke ok · checklist 7/7'
+same "L3: stale smoke fails"                "$(gate L3 "$S_STALE" "$C_DONE")" failure
+same "L3: a missing checklist fails"        "$(gate L3 "$S_OK" '{"present":false,"complete":false,"open":[]}')" failure
+same "an unknown level fails"               "$(gate '' "$S_OK" "$C_DONE")" failure
+gate L3 "$S_STALE" "$C_OPEN" pending > /dev/null
 same "the description fits a status"        "$(got description | awk '{print (length($0) <= 140)}')" 1
 
 echo "substantive"
@@ -205,7 +197,7 @@ same "not at L0"                            "$(gp ready_for_review L0 '')" none
 same "not again for the same tree"          "$(gp ready_for_review L2 "$G" T1)" none
 same "not twice for a tree asked for"       "$(gp review_requested L2 '{"head":"h1","tree":"T1","level":"L2","asked":"T2"}' T2 true)" none
 same "the request label generates"          "$(gp labeled L2 "$G" T1 '' agent:evidence)" generate
-same "another label does nothing"           "$(gp labeled L2 '' T2 '' agent:quiz)" none
+same "another label does nothing"           "$(gp labeled L2 '' T2 '' agent:review)" none
 same "a push never generates"               "$(gp synchronize L2 "$G" T2 true)" none
 same "and says the guide is outdated"       "$(got reason | grep -c outdated)" 1
 same "a push with no guide waits too"       "$(gp synchronize L2 '' T2 true)" none
@@ -250,14 +242,14 @@ echo "index"
 printf '## Why\nBecause.\n<!-- guide:end -->\n' > "$WORK/g.md"
 idx() { env STATE="$1" LEVEL=L2 REASONS='Risk unset' HEAD_SHA=abcdef0123 MENTION=@org/review-a \
           GATE='{"state":"failure","description":"L2: smoke stale"}' SMOKE='{"present":true,"fresh":false,"level":"S2","verdict":"pass","url":"u2","artifact":"a1"}' \
-          CHECKLIST="$C_OPEN" QUIZ='{"status":"open","answered_by":[]}' CHECKLIST_URL=u4 QUIZ_URL=u5 "${@:2}" "$E" index; }
+          CHECKLIST="$C_OPEN" CHECKLIST_URL=u4 "${@:2}" "$E" index; }
 st_of() { sed -n 's/^<!-- evidence-state: \(.*\) -->$/\1/p' "$1"; }
 idx '{"guide":{"head":"0000000","url":"https://g/1"}}' GUIDE_MD_PATH="$WORK/g.md" > "$WORK/index.md"
 same "updated for the head"                 "$(grep -c '^### PR evidence · L2 · updated for abcdef0$' "$WORK/index.md")" 1
 same "says Artifacts tab, then Preview"     "$(grep -c 'from the \*\*Artifacts\*\* tab, then click \*\*Preview\*\*' "$WORK/index.md")" 1
 same "a stale smoke report says so"         "$(grep -c 'Smoke report.*\*\*outdated\*\*' "$WORK/index.md")" 1
 same "an old guide says it predates the head" "$(grep -c 'Review guide | for 0000000, written before abcdef0: `agent:evidence` asks' "$WORK/index.md")" 1
-same "every link is there"                  "$(grep -o '](\(u2\|a1\|https://g/1\|u4\|u5\))' "$WORK/index.md" | wc -l | tr -d ' ')" 5
+same "every link is there"                  "$(grep -o '](\(u2\|a1\|https://g/1\|u4\))' "$WORK/index.md" | wc -l | tr -d ' ')" 4
 same "the guide's Markdown is carried"      "$(grep -c '^## Why$' "$WORK/index.md")" 1
 same "a marker in it cannot end the block"  "$(grep -c '^<!-- guide:end -->$' "$WORK/index.md")" 1
 same "the state rides along"                "$(st_of "$WORK/index.md" | jq -r .guide.url)" https://g/1
@@ -280,9 +272,6 @@ same "a failed guide says so"               "$(idx '{"guide":{"failed":"feedface
 same "asked again, it is being written"     "$(idx '{"guide":{"failed":"feedface00"}}' GUIDE_ASKED=T9 | grep -c '^| Review guide | being written | |$')" 1
 same "a failed new one keeps the old guide" "$(idx '{"guide":{"head":"abcdef0123","url":"https://g/1","failed":"feedface00"}}' | grep -c '^| Review guide | for abcdef0; a new one \*\*could not be written\*\* for feedfac | \[artifact\](https://g/1) |$')" 1
 same "no guide row at L0"                   "$(idx '{}' LEVEL=L0 | grep -c 'Review guide')" 0
-same "an outdated quiz says for which head" "$(idx '{}' QUIZ='{"status":"regenerating","outdated":"feedface00","answered_by":[]}' | grep -c '^| Quiz | \*\*outdated\*\* for feedfac')" 1
-same "a required quiz is advisory at L2"    "$(idx '{}' QUIZ_REQUIRED=true | grep -c '^| Quiz | open (advisory) |')" 1
-same "and required at L3"                   "$(idx '{}' QUIZ_REQUIRED=true LEVEL=L3 | grep -c '^| Quiz | open |')" 1
 
 echo "splice"
 # The comment as it is now, newer than the run that asked for the guide: its
@@ -318,7 +307,6 @@ jq -n '{number: 7, title: "feat: x", merged_by: {login: "carol"}, merged_at: "20
         base: {ref: "develop", sha: "bbbbbbbbbb"}, head: {sha: "hhhhhhhhhh"}, merge_commit_sha: "mmmmmmmmmm"}' > "$WORK/pr.json"
 env PR_PATH="$WORK/pr.json" LEVEL=L3 REASONS='a migration' HEAD_TREE=tttttttttt APP_LOGIN='app[bot]' \
   CHECKLIST='{"present":true,"items":10,"ticked":9,"open":["security-closed"],"roles":{"author":{"submitted":true,"submitted_by":"alice","submitted_at":"2026-12-18T09:00:00Z"},"reviewer":{"submitted":false,"submitted_by":"","submitted_at":""}}}' \
-  QUIZ='{"status":"passed","gen":1,"attempt":2,"attempts":2,"answered_by":["bob"],"history":[{"gen":1,"attempt":1,"result":"fail","by":"bob","at":"2026-12-18T10:00:00Z"},{"gen":1,"attempt":2,"result":"pass","by":"bob","at":"2026-12-18T11:00:00Z"}]}' \
   SMOKE='{"present":true,"fresh":true,"level":"S3","verdict":"pass","blockers":0,"artifact":"a1"}' \
   STATUSES='[{"context":"review / verdict","state":"failure","creator":"app[bot]","id":1},{"context":"review / verdict","state":"success","creator":"app[bot]","id":2},{"context":"review / verdict","state":"success","creator":"mallory","id":3}]' \
   "$E" record > "$WORK/record.md"
@@ -328,7 +316,6 @@ same "the SHAs"                             "$(grep -c '`hhhhhhh`, tree `ttttttt
 same "the App's newest verdict only"        "$(grep '^- `review / verdict`' "$WORK/record.md")" '- `review / verdict`: success'
 same "the checklist's count and open items" "$(grep -c '^9 of 10 ticked; open: security-closed.$' "$WORK/record.md")" 1
 same "who submitted each section"           "$(grep -c '^| author | @alice, 18.12.2026 |$' "$WORK/record.md") $(grep -c '^| reviewer | _not submitted_ |$' "$WORK/record.md")" '1 1'
-same "the quiz and its attempts"            "$(grep -c '^passed, generation 1, attempt 2 of 2, by @bob.$' "$WORK/record.md") $(grep -c '^- generation 1, attempt' "$WORK/record.md")" '1 2'
 same "the smoke result"                     "$(grep -c '^S3 pass, on the merged tree' "$WORK/record.md")" 1
 mkdir -p "$WORK/down"; printf '#!/bin/sh\nexit 1\n' > "$WORK/down/gh"; chmod +x "$WORK/down/gh"
 env PATH="$WORK/down:$PATH" PR_PATH="$WORK/pr.json" REPO=o/r LEVEL=L1 APP_LOGIN='app[bot]' "$E" record > "$WORK/record.md"

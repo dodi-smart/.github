@@ -47,7 +47,7 @@ jobs:
         with: { persist-credentials: false }
       - id: zavet
         continue-on-error: true
-        uses: dodi-smart/.github/actions/zavet-check@v1
+        uses: dodi-smart/.github/actions/zavet-check@pinned/v1.72.1
         with:
           zavet-dir: .github/canary/zavet-failing
       # The row as well as the outcome: the action also fails when it cannot

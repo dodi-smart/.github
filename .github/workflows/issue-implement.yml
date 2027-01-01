@@ -95,13 +95,13 @@ jobs:
       base-sha: ${{ steps.base.outputs.sha }}
       app-bot: ${{ steps.check.outputs.proceed == 'true' && github.event.sender.type == 'Bot' && steps.app.outputs.login || '' }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.71.5
         with:
           selector: light
 
       # agent:no-touch first, unconditionally.
       - id: gate
-        uses: dodi-smart/.github/actions/agent-gate@v1
+        uses: dodi-smart/.github/actions/agent-gate@pinned/v1.71.5
         with:
           labels:        ${{ toJson(github.event.issue.labels.*.name) }}
           event-name:    ${{ github.event_name }}
@@ -119,7 +119,7 @@ jobs:
       # which also gives the autonomy tier pr-iterate computes the same way.
       - id: fields
         if: steps.gate.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.71.5
         with:
           command: fields
           issue:   ${{ github.event.issue.number }}
@@ -194,7 +194,7 @@ jobs:
 
       - name: Clear the request label
         if: always() && steps.check.outputs.clear == 'true'
-        uses: dodi-smart/.github/actions/clear-request-label@v1
+        uses: dodi-smart/.github/actions/clear-request-label@pinned/v1.71.5
         with:
           number: ${{ github.event.issue.number }}
           label:  agent:implement
@@ -204,7 +204,7 @@ jobs:
       # stays refused.
       - id: app
         if: steps.check.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.71.5
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -213,7 +213,7 @@ jobs:
       # Off `Plan ready` before any agent runs, so the dispatcher, which picks
       # only `Plan ready`, never starts this issue again without a person.
       - if: steps.check.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.71.5
         with:
           command:      state
           issue:        ${{ github.event.issue.number }}
@@ -223,7 +223,7 @@ jobs:
       # The branch name, from the issue type and title.
       - id: branch
         if: steps.check.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.71.5
         with:
           command: branch
           args: |-
@@ -248,7 +248,7 @@ jobs:
       # refused actor picks no runner.
       - id: pick
         if: steps.check.outputs.proceed == 'true'
-        uses: dodi-smart/.github/actions/pick-runner@v1
+        uses: dodi-smart/.github/actions/pick-runner@pinned/v1.71.5
         with:
           weight:             ${{ inputs.runner-weight }}
           labels:             ${{ inputs.runner-labels }}
@@ -264,7 +264,7 @@ jobs:
       contents: read
       issues: write            # the agent says on the issue when the plan is wrong
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.71.5
         with:
           selector: ${{ needs.gate.outputs.runner }}
 
@@ -291,7 +291,7 @@ jobs:
       # and posts a "Create PR" link. Here the agent only commits; publish
       # pushes and opens the PR.
       - id: agent
-        uses: dodi-smart/.github/actions/run-agent@v1
+        uses: dodi-smart/.github/actions/run-agent@pinned/v1.71.5
         with:
           oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           agent-github-token: ${{ github.token }}
@@ -389,7 +389,7 @@ jobs:
       # What the agent left: its commits as a bundle, and the one file the
       # prompt names. Nothing else crosses.
       - if: ${{ !cancelled() && steps.agent.outcome != 'skipped' }}
-        uses: dodi-smart/.github/actions/agent-handoff@v1
+        uses: dodi-smart/.github/actions/agent-handoff@pinned/v1.71.5
         with:
           command:  pack
           name:     issue-implement-round
@@ -420,12 +420,12 @@ jobs:
       BRANCH:   ${{ needs.gate.outputs.branch }}
       TIER:     ${{ needs.gate.outputs.tier }}
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.71.5
         with:
           selector: light
 
       # The agent's job may have been the last one on this runner.
-      - uses: dodi-smart/.github/actions/fresh-git@v1
+      - uses: dodi-smart/.github/actions/fresh-git@pinned/v1.71.5
 
       # Every file's content is fetched here: the guard compares versions of a
       # file, and no credentials persist to fetch one later.
@@ -436,7 +436,7 @@ jobs:
           persist-credentials: false
 
       - id: round
-        uses: dodi-smart/.github/actions/agent-handoff@v1
+        uses: dodi-smart/.github/actions/agent-handoff@pinned/v1.71.5
         with:
           command:  intake
           name:     issue-implement-round
@@ -452,7 +452,7 @@ jobs:
       # A round that changes a workflow file itself is refused by the guard.
       - id: app-token
         if: ${{ !cancelled() }}
-        uses: dodi-smart/.github/actions/app-token@v1
+        uses: dodi-smart/.github/actions/app-token@pinned/v1.71.5
         with:
           client-id:   ${{ secrets.GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.GH_APP_PRIVATE_KEY }}
@@ -471,7 +471,7 @@ jobs:
       # not exist yet. See actions/factory/factory.sh for every refusal.
       - id: push
         if: steps.round.outcome == 'success' && steps.round.outputs.refused == ''
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.71.5
         with:
           command:   push
           issue:     ${{ github.event.issue.number }}
@@ -520,7 +520,7 @@ jobs:
       # A run that opened no PR goes back to a person: `Blocked`, which the
       # dispatcher never picks. A cancelled run was a person's choice.
       - if: ${{ !cancelled() && steps.open.outputs.url == '' && steps.app-token.outputs.token != '' }}
-        uses: dodi-smart/.github/actions/factory@v1
+        uses: dodi-smart/.github/actions/factory@pinned/v1.71.5
         with:
           command:      state
           issue:        ${{ github.event.issue.number }}
@@ -559,7 +559,7 @@ jobs:
 
       # Last: until the PR is open, the label holds the dispatcher's WIP slot.
       - if: ${{ always() }}
-        uses: dodi-smart/.github/actions/clear-request-label@v1
+        uses: dodi-smart/.github/actions/clear-request-label@pinned/v1.71.5
         with:
           number: ${{ github.event.issue.number }}
           label:  agent:implement
@@ -574,11 +574,11 @@ jobs:
     permissions:
       issues: write            # to remove the request label, and nothing else
     steps:
-      - uses: dodi-smart/.github/actions/runner-report@v1
+      - uses: dodi-smart/.github/actions/runner-report@pinned/v1.71.5
         with:
           selector: light
 
-      - uses: dodi-smart/.github/actions/clear-request-label@v1
+      - uses: dodi-smart/.github/actions/clear-request-label@pinned/v1.71.5
         with:
           number: ${{ github.event.issue.number }}
           label:  agent:implement
